@@ -1,0 +1,21 @@
+# abplatform
+
+An experimentation platform: feature flags with deterministic, layered bucketing evaluated locally in a Go SDK; a Protobuf → Kafka → Parquet event pipeline; a PySpark + numpy analysis engine (Welch t-test, delta method, CUPED, SRM, mSPRT); Dagster orchestration; and a results dashboard.
+
+**Status:** phase 0 (design and scaffold). See [docs/PROGRESS.md](docs/PROGRESS.md).
+
+- Design: [docs/DESIGN.md](docs/DESIGN.md)
+- Decisions: [docs/DECISIONS.md](docs/DECISIONS.md)
+- AI usage: [docs/AI_USAGE.md](docs/AI_USAGE.md)
+
+## Quick start
+
+Requires Go 1.26+, [uv](https://docs.astral.sh/uv/), Docker with Compose, and make.
+
+```bash
+make tools && uv sync   # pinned buf / protoc plugins / golangci-lint, Python env
+make up && make migrate # Postgres 16 + Redpanda, apply schema
+make lint test
+```
+
+Results and measured numbers will be added here as phases complete. Every number will link to its raw output in `docs/results/`.

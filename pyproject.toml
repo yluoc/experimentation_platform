@@ -1,0 +1,33 @@
+[project]
+name = "abplatform"
+version = "0.0.0"
+description = "Experimentation platform: traffic simulator, analysis engine, orchestration"
+requires-python = ">=3.11"
+# Runtime dependencies are added in the phase that first needs them
+# (numpy/scipy/xxhash/pyspark/dagster); see docs/PROGRESS.md.
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["simulator", "analysis", "orchestration"]
+
+[tool.pytest.ini_options]
+testpaths = ["simulator/tests", "analysis/tests", "orchestration/tests"]
+addopts = "--import-mode=importlib"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["proto/gen", "dashboard"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY"]

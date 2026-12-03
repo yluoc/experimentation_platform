@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package abplatform.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ExposureEvent is emitted by the SDK when GetVariant places a unit in an
+// experiment. See docs/DESIGN.md "Exposure semantics".
+// Kafka topic: exposures.v1, keyed by unit_id.
+message ExposureEvent {
+  // Unique per logical event (UUID). Retries of the same event reuse the id,
+  // so downstream dedupe by event_id removes transport duplicates.
+  string event_id = 1;
+  // Evaluation time on the SDK host (UTC). Used for event-time partitioning.
+  google.protobuf.Timestamp ts = 2;
+  string unit_id = 3;
+  // Which identifier unit_id is, e.g. "user_id" or "device_id".
+  string unit_type = 4;
+  int64 experiment_id = 5;
+  int64 layer_id = 6;
+  // Variant key, e.g. "control" or "treatment".
+  string variant = 7;
+  // Snapshot version the assignment was computed from.
+  int64 config_version = 8;
+}
+
+// MetricEvent is emitted by applications for anything an experiment measures.
+// Kafka topic: metrics.v1, keyed by unit_id.
+message MetricEvent {
+  string event_id = 1;
+  google.protobuf.Timestamp ts = 2;
+  string unit_id = 3;
+  string unit_type = 4;
+  // e.g. "sessions", "revenue", "clicks", "impressions", "latency_ms".
+  string metric_name = 5;
+  double value = 6;
+}

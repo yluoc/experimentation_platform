@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Go
+/bin/
+*.test
+*.out
+
+# Local data produced by the simulator / sink / analysis
+/data/
+
+# Dashboard
+dashboard/node_modules/
+dashboard/dist/
+
+# Editors / OS
+.idea/
+.DS_Store
+
+# Local Claude Code settings
+.claude/settings.local.json
+
+/instructions

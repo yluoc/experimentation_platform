@@ -1,0 +1,232 @@
+# abplatform design
+
+Status: phase 0 draft. Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Deterministic, sticky assignment of units (users, devices) to experiment variants, evaluated **locally** in a Go SDK with no network call per check.
+- Layers: experiments in one layer are mutually exclusive; experiments in different layers are independent, so many experiments can run on the same traffic.
+- Targeting rules, holdouts, and **safe ramping**: a unit never changes variant during an experiment.
+- An event pipeline (Protobuf → Kafka → hourly Parquet) with at-least-once delivery and idempotent output files.
+- An analysis engine that is statistically correct and *proven* correct: Welch t-test, delta method for ratio metrics, CUPED, SRM checks, always-valid sequential p-values (mSPRT).
+- A daily orchestrated pipeline (Dagster), a results API and a dashboard.
+- Reproducibility: every number in the docs comes from a seeded command whose raw output is saved under `docs/results/`.
+
+**Non-goals**
+
+- Multi-tenant auth, RBAC, SSO. The admin API trusts its caller and records an `actor` string.
+- SDKs in languages other than Go. The bucketing spec and golden vectors (`testdata/`) make another SDK possible, but none is built.
+- Real-time (sub-minute) analysis. Results are daily, plus intra-day reruns at most hourly.
+- Bayesian analysis, multi-armed bandits, interference/network effects, and CUPED for ratio metrics.
+- High availability of the local stack (single Postgres, single Redpanda node).
+
+## 2. Architecture
+
+```
+            admin HTTP                      gRPC WatchConfig (server stream)
+ operator ─────────────► assignment svc ───────────────────────────────► Go SDK (in app)
+                          │  ▲                                             │ local eval
+                          ▼  │ LISTEN/NOTIFY                               │ exposures (async)
+                        Postgres  ◄─── results ─── analysis (Spark+stats)  ▼
+                          ▲                          ▲                   Kafka/Redpanda
+                          │                          │ Parquet           (exposures.v1,
+                   results API ◄── dashboard        sink ◄──────────────  metrics.v1)
+                                                    Dagster schedules analysis daily
+```
+
+## 3. Data model (Postgres)
+
+Full DDL: [`assignment/migrations/0001_init.sql`](../assignment/migrations/0001_init.sql). Summary:
+
+| Table | Purpose | Key constraints |
+|---|---|---|
+| `layers` | One hash space. `salt` is random and immutable. | `key`, `salt` unique |
+| `experiments` | Belongs to one layer; own random `salt`; `unit_type`; status `draft → running → stopped`. | `salt` unique (never reused); `started_at` set iff not draft; `stopped_at` set iff stopped |
+| `variants` | Variant key, `is_control`, `split` = range of the **experiment** hash space, JSON `payload`. | splits disjoint per experiment (`EXCLUDE … split WITH &&`); one control per experiment |
+| `allocations` | Ranges of the **layer** hash space owned by an experiment. Ramp-up adds rows; `released_at` set on stop. | live ranges disjoint per layer (`EXCLUDE (layer_id WITH =, buckets WITH &&) WHERE released_at IS NULL`); `(experiment_id, layer_id)` FK keeps the layer consistent |
+| `targeting_rules` | One rule tree per experiment (protojson of `TargetingGroup`). | one per experiment |
+| `holdouts`, `holdout_experiments` | A holdout is a hash slice of units, with its own salt, that receives the default for every covered experiment. | `salt` unique |
+| `config_versions` | Immutable published snapshots: `version`, serialized `ConfigSnapshot` bytes, SHA-256. | append-only (trigger rejects UPDATE/DELETE); `version` gap-free |
+| `audit_log` | actor, action, entity, before/after JSON, resulting `config_version`. | written in the same transaction as the change |
+
+Bucket ranges use the domain `bucket_range`: a half-open `int4range` `[start, end)` inside `[0, 10000)`.
+
+Note on naming: the brief describes `allocations` as "bucket ranges per variant". This design has two levels of ranges (§4): `allocations` holds the experiment's ranges in the *layer* hash space, and `variants.split` holds each variant's range in the *experiment* hash space. A unit's variant is fully determined by `(allocations, variants.split)`.
+
+The `results` table is added in phase 3.
+
+## 4. Bucketing spec
+
+All hashes are **xxHash64, seed 0**, over the UTF-8 bytes of `salt + ":" + unit_id`, reduced as an unsigned 64-bit integer modulo 10,000. The modulo bias is below 2⁶⁴ mod 10⁴ / 2⁶⁴ ≈ 3·10⁻¹⁶ and is ignored.
+
+```
+layer_bucket(u)      = xxhash64(layer.salt      + ":" + u) % 10000
+experiment_bucket(u) = xxhash64(experiment.salt + ":" + u) % 10000
+holdout_bucket(u)    = xxhash64(holdout.salt    + ":" + u) % 10000
+```
+
+`u` is the unit ID of the experiment's `unit_type`, taken from the caller's unit context.
+
+**Evaluation of one layer for unit `u`:**
+
+1. `b = layer_bucket(u)`. Find the running experiment `E` whose live allocation contains `b`. If there is none, the unit is not in any experiment in this layer.
+2. If `u` is in an active holdout that covers `E`, return the default (`inExperiment = false`, no exposure).
+3. If `E` has targeting rules and they evaluate false, return the default. The unit does **not** fall through to another experiment in the layer, because that would make assignment in one experiment depend on another experiment's targeting.
+4. `v = experiment_bucket(u)`. Return the variant whose `split` contains `v`, and log an exposure.
+
+**Why layers give mutual exclusion within and independence across** (Tang, Agarwal, O'Brien, Meyer, "Overlapping Experiment Infrastructure: More, Better, Faster Experimentation", KDD 2010):
+
+- *Within a layer:* each unit has exactly one `layer_bucket`, and live allocations in a layer are disjoint (a database EXCLUDE constraint). So a unit is eligible for at most one experiment per layer. Use one layer for experiments that touch the same parameters and must not interact.
+- *Across layers:* layers have different random salts. Treating xxHash64 as a pseudo-random function, `layer_bucket_A(u)` and `layer_bucket_B(u)` are independent and uniform, so membership in layer A tells you nothing about layer B. Each pair of experiments in different layers is a factorial design, and interactions average out of each main effect. Phase 1 tests this with a chi-square test on the 2×2 contingency table over 1M IDs.
+- *Why a second hash for the variant:* the variant comes from `experiment_bucket`, which is independent of `layer_bucket`. So (a) the split is the same in every subset of the experiment's layer buckets, and ramping only has to add layer buckets; (b) a new experiment re-using freed layer buckets gets a fresh, independent shuffle (new salt), which limits carryover from the previous experiment in those buckets.
+
+**Ramping rule.** While an experiment is running:
+
+- **Allowed:** adding layer buckets (new `allocations` rows that are free in the layer). Units in the new buckets enter the experiment; units already in it keep their bucket and their `experiment_bucket`, so their variant cannot change.
+- **Rejected (HTTP 409):** removing or shrinking allocations, changing any variant `split`, changing targeting rules, or adding/removing variants. Any of these needs a **new experiment with a new salt**.
+
+*The contamination this prevents:* if a unit moves from treatment to control mid-experiment, its later metrics are attributed to control while it still carries effects of treatment (learning, novelty, saved state). Control is no longer a clean counterfactual, and the effect estimate is biased toward zero, or in either direction for persistent effects. Shrinking an allocation sends units back to the default experience, which has the same problem for their post-exposure metrics. Changing the split moves units between variants directly. Restarting with a new salt reshuffles everyone, and the analysis starts from new first exposures. Units seen in more than one variant are excluded and counted (§9), which turns any residual contamination into a visible data-quality number instead of hidden bias.
+
+Starting an experiment requires: variant splits cover `[0, 10000)` with no gaps, exactly one control, and at least one allocation. Stopping sets `released_at` on its allocations. The admin API applies a configurable cooldown before freed buckets can be reallocated (default 7 days) to limit carryover.
+
+## 5. Config propagation
+
+- **Publish:** every admin change that affects evaluation runs one transaction: `LOCK TABLE config_versions IN EXCLUSIVE MODE` → apply the change → build the complete `ConfigSnapshot` (running experiments only) → insert with `version = max(version) + 1` → write `audit_log` → `NOTIFY config_published, '<version>'` → commit. The lock serializes publishes, so versions are gap-free and become visible in version order. A Postgres sequence would allow version 6 to commit before version 5, and a watcher at 6 would never see 5.
+- **Snapshot:** immutable, complete (no deltas), and stored as the exact protobuf bytes sent to SDKs. Its size grows with the number of running experiments: a few KB each. Full snapshots make every message self-contained and idempotent, and an SDK can never apply deltas in the wrong order.
+- **Stream:** gRPC `ConfigService.WatchConfig(since_version)` (see [`config.proto`](../proto/abplatform/v1/config.proto)). The server holds the latest snapshot in memory. On connect it sends that snapshot if `version > since_version`, then pushes each new version. A `LISTEN config_published` connection wakes the server, and it reads the new row by version. If Postgres is down, the server keeps serving its in-memory snapshot to existing and new watchers.
+- **SDK:** keeps the current snapshot in an `atomic.Pointer` with rules precompiled. Evaluation never blocks on the network. On disconnect it keeps the **last-known-good** snapshot and reconnects with capped exponential backoff and full jitter (base 100 ms, cap 30 s) using `since_version = current`. On **cold start** (no snapshot yet), `GetVariant` returns `inExperiment = false`, so the caller uses its default, and logs **no** exposure. It exports `config_version` and `config_age_seconds` gauges.
+
+## 6. Exposure semantics
+
+- **When:** an exposure is logged when `GetVariant` returns `inExperiment = true`, i.e. at evaluation time at the point of use. `Evaluate` (bulk, e.g. for debugging) does not log. Holdout units and targeting misses log nothing for that experiment.
+- **Dedupe:** per SDK process, a bounded LRU (default 100k entries) keyed by `(unit_id, experiment_id, variant)`. A repeat key is counted in `exposures_deduped` and not sent. The variant is in the key on purpose: if a unit ever shows up in a second variant (a bug, or a misconfigured ramp), that exposure is still emitted, so analysis can detect it (§9). Dedupe only reduces volume. Correctness does not depend on it, because analysis uses the *first* exposure per unit and dedupes by `event_id`.
+- **Async batching:** exposures go into a bounded in-memory queue (default 10k events). A background goroutine batches to Kafka (franz-go, linger 50 ms or 1000 events), keyed by `unit_id`.
+- **Backpressure: drop with a counter, never block.** When the queue is full, the event is dropped and `exposures_dropped` increments.
+  - *Why not block:* `GetVariant` sits on the product's request path. Blocking would turn a Kafka outage into a product latency or availability incident.
+  - *Why dropping is acceptable:* drops are decided by queue state and time, not by variant. So they remove units from both arms in the same proportion: lower power, but no bias, and no SRM.
+  - *Residual risk:* if a treatment makes the app emit more events, so the queue fills more often in that arm, drops become variant-correlated. The SRM check (§9) is the backstop, and `exposures_dropped / exposures_emitted` gets an alert threshold.
+
+## 7. Event schemas
+
+Defined in [`proto/abplatform/v1/events.proto`](../proto/abplatform/v1/events.proto):
+
+```
+ExposureEvent { event_id, ts, unit_id, unit_type, experiment_id, layer_id, variant, config_version }
+MetricEvent   { event_id, ts, unit_id, unit_type, metric_name, value }
+```
+
+- `event_id` is a UUID assigned when the event is created. Retries reuse it, so downstream dedupe by `event_id` removes transport duplicates.
+- `ts` (`google.protobuf.Timestamp`, UTC) is **event time** on the producing host. The sink adds the broker's log-append time as `ingest_ts`.
+- Topics: `exposures.v1`, `metrics.v1`, keyed by `unit_id`, 6 partitions. Schema changes follow `buf breaking` (FILE level). An incompatible change means a new `.v2` topic.
+
+## 8. Storage layout
+
+```
+data/exposures/date=YYYY-MM-DD/hour=HH/exposures.v1-<partition>-<startOffset>-<endOffset>.parquet
+data/metrics/date=YYYY-MM-DD/hour=HH/metrics.v1-<partition>-<startOffset>-<endOffset>.parquet
+data/late/{exposures,metrics}/date=.../hour=.../...parquet
+```
+
+- `date` and `hour` come from **event time** (UTC).
+- Each file holds a contiguous offset range of one Kafka partition. It is written as `*.parquet.tmp`, fsynced, and atomically renamed. Offsets are committed **only after** the rename.
+  - If the sink crashes between rename and commit, it re-consumes the same offsets and rewrites a file with the **same name** (same partition, same start/end offsets), so there are no duplicate files.
+  - Readers only glob `*.parquet`, never `*.tmp`.
+- Duplicate *events* (producer retries) can still exist across files. Analysis dedupes by `event_id` (phase 2 confirms where dedupe happens).
+
+## 9. Analysis method
+
+Notation: for one experiment, variants `t` (treatment) and `c` (control), `n_k` units in variant k, and unit-level metric `Y_i`.
+
+**Unit-level aggregation from first exposure.** For each (experiment, unit), take the first exposure time `t0_i` and its variant. For each metric, `Y_i = Σ value` over the unit's metric events with `t0_i ≤ ts < analysis_end`. Events before first exposure cannot be affected by the treatment, and including them dilutes the effect. Exposed units with no metric events get `Y_i = 0`. Dropping them would condition on a post-treatment outcome: if treatment changes *whether* a unit acts at all, the remaining units are no longer comparable. Events are deduped by `event_id` first.
+
+**Units seen in more than one variant.** Excluded from all metrics. The count is reported per experiment, and per variant of first exposure. A rate above 0.1% of exposed units is flagged as a data-quality issue. Exclusion is variant-symmetric only if the cause is symmetric, which is why the count is reported rather than hidden.
+
+**Welch t-test (mean metrics).** With sample means `Ȳ_k` and sample variances `s_k²`:
+
+```
+Δ̂  = Ȳ_t − Ȳ_c
+SE = sqrt(s_t²/n_t + s_c²/n_c)
+df = (s_t²/n_t + s_c²/n_c)² / [ (s_t²/n_t)²/(n_t−1) + (s_c²/n_c)²/(n_c−1) ]       (Welch–Satterthwaite)
+t  = Δ̂ / SE,   p = 2·(1 − F_t(|t|; df)),   CI = Δ̂ ± t_{1−α/2, df} · SE
+```
+
+From sufficient statistics: `Ȳ = S1/n`, `s² = (S2 − S1²/n)/(n−1)`, where `S1 = ΣY` and `S2 = ΣY²`. Phase 3 uses a numerically stable (shifted or Welford-combined) form for large `n`.
+
+**Relative lift** `L = Ȳ_t/Ȳ_c − 1`, with variance from the delta method (independent arms):
+
+```
+Var(L̂) ≈ s_t² / (n_t Ȳ_c²)  +  Ȳ_t² s_c² / (n_c Ȳ_c⁴),      CI = L̂ ± z_{1−α/2} · sqrt(Var(L̂))
+```
+
+**Ratio metrics (delta method).** For a ratio such as CTR, `R = ΣY/ΣX` per variant (clicks/impressions), randomized by user. Units are the independent observations; impressions are not. Per variant, with unit means `μ_x, μ_y`, unit-level variances `σ_x², σ_y²`, and covariance `σ_xy`:
+
+```
+R̂ = Ȳ / X̄
+Var(R̂) ≈ (1 / (n μ_x²)) · [ σ_y² − 2 R σ_xy + R² σ_x² ]
+Δ̂_R = R̂_t − R̂_c,   SE = sqrt(Var(R̂_t) + Var(R̂_c)),   z-test and normal CI
+```
+
+This needs per-variant `n, ΣX, ΣY, ΣX², ΣY², ΣXY`. A naive per-impression t-test treats correlated impressions of one user as independent, underestimates the variance, and under-covers. Phase 4 measures by how much.
+
+**CUPED** (Deng, Xu, Kohavi, Walker, WSDM 2013). Covariate `X_i` = the same metric for the unit in the `N` days (default 14) before the experiment **start**. This is the same window for every unit, entirely pre-treatment. Units with no pre-period data get `X_i = 0` and an indicator, so a new-user rate is reported too. θ is **pooled** across variants:
+
+```
+θ = Cov(X, Y) / Var(X)          (computed on all units of all variants together)
+Y_i' = Y_i − θ (X_i − X̄)         (X̄ = pooled mean)
+```
+
+The Welch test is then run on `Y'`. Because `X` is pre-treatment, `E[X̄_t − X̄_c] = 0` and the estimate stays unbiased. Variance reduction is reported as `1 − Var(Y')/Var(Y)`, which equals `ρ²(X, Y)` in the pooled sample. Phase 3 checks equivalence with OLS `Y ~ 1 + T + (X − X̄)` (statsmodels). Both `Var(Y')` and θ come from the sufficient statistics `ΣX, ΣX², ΣXY` per variant.
+
+**Sample-ratio mismatch (SRM).** Chi-square goodness of fit of observed exposed-unit counts `O_k` against the configured split weights `w_k`. Note `w_k` is the share of the experiment hash space, which is unaffected by ramping:
+
+```
+E_k = N · w_k,   χ² = Σ_k (O_k − E_k)² / E_k,   df = K − 1,   flag if p < 0.001
+```
+
+A flagged experiment's results are marked **untrusted**, and the dashboard shows a banner. The threshold is strict because SRM is checked on every experiment every day.
+
+**Always-valid p-values (mSPRT)** (Johari, Koomen, Pekelis, Walsh, "Always Valid Inference: Continuous Monitoring of A/B Tests", Operations Research 2022; arXiv 2015). Use a normal mixture over the effect with mixing variance τ². At look `t`, with estimate `Δ̂_t` and its variance `V_t = SE_t²`:
+
+```
+Λ_t = sqrt( V_t / (V_t + τ²) ) · exp( τ² Δ̂_t² / (2 V_t (V_t + τ²)) )
+p_t = min( p_{t−1}, 1 / Λ_t ),   p_0 = 1
+```
+
+Rejecting when `p_t ≤ α` controls the type-I error at α under continuous monitoring. τ² heuristic (finalized in phase 3): `τ = relative MDE × pre-period mean`, with relative MDE defaulting to 2%. It is fixed before the experiment starts from pre-period data, so the prior does not depend on outcomes. Daily cumulative sufficient statistics give `Δ̂_t, V_t` for every day.
+
+**Multiple metrics.** Raw p-values are always shown. Benjamini–Hochberg is available across *secondary* metrics only. The primary metric is pre-registered (`experiments.primary_metric`). Guardrails are never adjusted.
+
+**Guardrails.** Each guardrail metric has a harmful direction (e.g. `latency_ms` up is bad) and a tolerance `δ` (relative, e.g. 2%). Using the 95% CI of the relative lift, oriented so that harm is negative:
+
+- `FAIL`: the CI lies entirely on the harmful side of 0 (a significant regression).
+- `PASS`: the CI's harmful bound is within `δ` (non-inferiority shown).
+- `INCONCLUSIVE`: anything else (not enough data to rule out a δ regression).
+
+## 10. Failure modes
+
+| Failure | Detection | Behavior |
+|---|---|---|
+| Config server down | SDK stream errors; `config_age_seconds` grows; server health check | SDKs keep evaluating on last-known-good snapshot; reconnect with jittered backoff. New SDK processes serve defaults (no exposures) until connected. Admin changes are unavailable, never half-applied (single transaction). |
+| Postgres down | admin API 5xx; server LISTEN connection drops | Config server keeps serving its in-memory snapshot. Publishes fail atomically. Analysis writes to `results` fail and Dagster retries. |
+| Kafka down | producer errors; `exposures_dropped` rises; sink consumer lag metric | SDK queue fills, then drops with counter (§6); evaluation unaffected. App metric emitters follow the same policy. Expected effect: fewer units, no bias. A drop-rate alert fires. |
+| Late events | sink compares event `ts` to watermark; `late_events` counter | Within the lateness window (48h) the event lands in its event-time partition, and the sensor re-materializes that date and later cumulative results (phase 5). Older events go to `data/late/` and are counted, not analyzed. |
+| Duplicate events | duplicate `event_id` rate (Dagster check) | Removed by `event_id` dedupe in analysis. A rate above threshold raises a warning, since it hints at a producer bug. |
+| Partially written partition | `.tmp` files left behind; Dagster freshness check | Only renamed `*.parquet` files are visible. A crash before rename leaves a `.tmp` that is overwritten on retry and cleaned up on start. Analysis for hour H runs only after the watermark passes H plus a grace period. |
+| Clock skew on producers | `|ts − ingest_ts|` distribution; `clock_skew_events` counter | If event `ts` is more than 1h ahead of `ingest_ts` (an event from the future), the sink partitions by `ingest_ts` instead and counts it. Events too far in the past are handled as late events (row above). Analysis uses first exposure *per unit*, so small skew only shifts boundaries by seconds. |
+| Unit in two variants | count from the exposure table | Excluded and reported (§9). Above 0.1%, flagged. |
+| Exposure loss in one arm | SRM check | Results marked untrusted; banner. |
+
+## 11. Validation plan (phase 4)
+
+A simulator with known ground truth produces sufficient statistics directly (fast path) for thousands of runs, plus one end-to-end run through Kafka, the sink and Spark that must match the fast path.
+
+1. **A/A:** 2,000 runs each for a mean metric (sessions), a heavy-tailed metric (revenue) and a ratio metric (CTR). The false-positive rate at α = 0.05 must have a 95% binomial CI containing 0.05. Also a p-value histogram and a QQ plot against Uniform(0,1). Repeated with CUPED.
+2. **Injected effects** (+1%, +2%, +5% relative at several n): CI coverage ≈ 95%, bias, power; CUPED variance reduction and the n needed for 80% power with vs without CUPED.
+3. **Ratio metric:** naive per-impression vs delta-method coverage.
+4. **Peeking:** 28 daily looks, A/A. Naive "stop at first p < 0.05" FPR vs mSPRT FPR (≤ 0.05), plus mSPRT's power cost at day 28.
+5. **SRM:** treatment exposure loss of 0.5%, 1%, 2% → detection rate; no fault → false-alarm rate ≈ 0.001; show the effect estimate is biased under SRM.
+6. **End-to-end consistency:** real pipeline vs fast path, same seed.
+
+If a check fails, the bug gets fixed, not the test tuned, and the bug is recorded in DECISIONS.md.

@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package abplatform.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ConfigService pushes immutable, versioned config snapshots to SDKs.
+// See docs/DESIGN.md "Config propagation".
+service ConfigService {
+  // WatchConfig sends the current snapshot immediately if its version is
+  // greater than since_version, then streams every newer snapshot as it is
+  // published. Each message is a complete snapshot (no deltas).
+  rpc WatchConfig(WatchConfigRequest) returns (stream WatchConfigResponse);
+}
+
+message WatchConfigRequest {
+  // Last version the SDK holds; 0 on cold start.
+  int64 since_version = 1;
+  // Free-form client identifier for server logs and metrics.
+  string client_id = 2;
+}
+
+// WatchConfigResponse wraps a snapshot so fields (e.g. heartbeats) can be
+// added later without a breaking change.
+message WatchConfigResponse {
+  ConfigSnapshot snapshot = 1;
+}
+
+// ConfigSnapshot is everything an SDK needs to evaluate flags locally.
+// It contains only running experiments; drafts and stopped experiments are
+// absent, so SDKs return defaults for them.
+message ConfigSnapshot {
+  int64 version = 1;
+  google.protobuf.Timestamp published_at = 2;
+  repeated Layer layers = 3;
+  repeated Holdout holdouts = 4;
+}
+
+// Half-open range [start, end) of buckets in [0, 10000). Both the layer hash
+// space and the experiment hash space have exactly 10000 buckets.
+message BucketRange {
+  int32 start = 1;
+  int32 end = 2;
+}
+
+message Layer {
+  int64 id = 1;
+  string key = 2;
+  // bucket = xxhash64(salt + ":" + unit_id) % 10000
+  string salt = 3;
+  repeated Experiment experiments = 4;
+}
+
+message Experiment {
+  int64 id = 1;
+  string key = 2;
+  // Variant split hash: xxhash64(salt + ":" + unit_id) % 10000
+  string salt = 3;
+  // Which identifier in the unit context is hashed, e.g. "user_id".
+  string unit_type = 4;
+  // Layer buckets this experiment owns (only ever grows while running).
+  repeated BucketRange allocation = 5;
+  repeated Variant variants = 6;
+  // Unset means everyone in the allocation is eligible.
+  TargetingGroup targeting = 7;
+  // Holdouts that cover this experiment.
+  repeated int64 holdout_ids = 8;
+}
+
+message Variant {
+  int64 id = 1;
+  string key = 2;
+  bool is_control = 3;
+  // Range of the experiment hash space owned by this variant. The ranges of
+  // one experiment's variants are disjoint and cover [0, 10000).
+  BucketRange split = 4;
+  // Opaque JSON payload returned to the caller (feature-flag parameters).
+  string payload_json = 5;
+}
+
+message Holdout {
+  int64 id = 1;
+  string key = 2;
+  // A unit is held out if xxhash64(salt + ":" + unit_id) % 10000 is in range.
+  string salt = 3;
+  string unit_type = 4;
+  BucketRange range = 5;
+}
+
+// Boolean tree of targeting conditions.
+message TargetingGroup {
+  enum Op {
+    OP_UNSPECIFIED = 0;
+    OP_AND = 1;
+    OP_OR = 2;
+  }
+  Op op = 1;
+  repeated TargetingCondition conditions = 2;
+  repeated TargetingGroup groups = 3;
+}
+
+message TargetingCondition {
+  enum Operator {
+    OPERATOR_UNSPECIFIED = 0;
+    OPERATOR_EQ = 1;
+    OPERATOR_NEQ = 2;
+    OPERATOR_IN = 3;
+    OPERATOR_NOT_IN = 4;
+    OPERATOR_NUM_GT = 5;
+    OPERATOR_NUM_GTE = 6;
+    OPERATOR_NUM_LT = 7;
+    OPERATOR_NUM_LTE = 8;
+    OPERATOR_SEMVER_EQ = 9;
+    OPERATOR_SEMVER_GT = 10;
+    OPERATOR_SEMVER_GTE = 11;
+    OPERATOR_SEMVER_LT = 12;
+    OPERATOR_SEMVER_LTE = 13;
+  }
+  // Attribute name in the unit context, e.g. "country" or "app_version".
+  string attribute = 1;
+  Operator operator = 2;
+  // One value for scalar operators, many for IN / NOT_IN.
+  repeated string values = 3;
+}

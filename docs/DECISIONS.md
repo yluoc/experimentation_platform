@@ -1,0 +1,76 @@
+# Decisions
+
+Each entry: context → options → decision → consequence. Newest last.
+
+## D1. Exposure backpressure: drop with counter (phase 0)
+
+- **Context:** the SDK logs exposures from the product's request path. When Kafka is slow or down, the bounded queue fills.
+- **Options:** (a) block the caller until there is space; (b) drop the event and count it; (c) spill to local disk.
+- **Decision:** (b) drop with `exposures_dropped` counter and an alert on drop rate.
+- **Consequence:** a Kafka outage can't hurt product latency. Drops are variant-independent, so they cost power, not bias. If drops ever correlate with variant, the SRM check catches it. (c) was rejected as extra complexity (disk management, replay ordering) that a portfolio project doesn't need.
+
+## D2. Hash function and bucket count (phase 0)
+
+- **Context:** bucketing must be deterministic, fast and identical across languages.
+- **Options:** MD5/SHA-1 (slow, crypto not needed), MurmurHash3 (common, but 32/128-bit variants differ by library), xxHash64.
+- **Decision:** xxHash64, seed 0, over `salt + ":" + unit_id`, modulo 10,000 (fixed by the brief). Golden vectors in `testdata/` pin the behavior.
+- **Consequence:** 0.01% allocation granularity; modulo bias ~3·10⁻¹⁶ (negligible).
+
+## D3. Two-level ranges: layer allocations + experiment splits (phase 0)
+
+- **Context:** the brief names an `allocations` table ("bucket ranges per variant") but also specifies two hashes: layer bucket, then experiment bucket for the variant split.
+- **Options:** (a) per-variant ranges in the layer hash space (one hash); (b) experiment ranges in the layer space (`allocations`) plus per-variant ranges in the experiment space (`variants.split`).
+- **Decision:** (b), matching the two-hash spec.
+- **Consequence:** ramping just adds layer buckets while every unit's variant stays fixed. Splits are frozen once running. The `allocations` table is per experiment, not per variant; DESIGN.md §3 notes this.
+
+## D4. Gap-free config versions via table lock, not a sequence (phase 0)
+
+- **Context:** SDKs ask for snapshots newer than `since_version`. Watchers must never skip a version.
+- **Options:** (a) `bigserial`/sequence; (b) `max(version)+1` under `LOCK TABLE config_versions IN EXCLUSIVE MODE`.
+- **Decision:** (b).
+- **Consequence:** publishes are serialized. That's fine at admin-change rates (a few per minute at most). Versions commit in order, so a watcher at version N can't miss N−1. With a sequence, transaction A could take version 5 and transaction B version 6, B could commit first, and watchers would skip 5.
+
+## D5. Full snapshots, not deltas, on the config stream (phase 0)
+
+- **Context:** how SDKs receive changes.
+- **Options:** deltas (smaller) vs complete immutable snapshots.
+- **Decision:** complete snapshots. They are a few KB per running experiment.
+- **Consequence:** every message is self-contained and idempotent, there are no ordering or replay bugs, and reconnect is trivial. Revisit only if snapshots exceed a few MB.
+
+## D6. Changing targeting while running is rejected (phase 0)
+
+- **Context:** narrowing targeting removes units mid-experiment, the same contamination as shrinking an allocation. Widening is safe in principle, but "is rule B a superset of rule A?" is hard to decide in general.
+- **Options:** (a) let the API reason about rule subsets; (b) freeze targeting while running.
+- **Decision:** (b). A change means a new experiment.
+- **Consequence:** simpler and provably safe. Users who want to widen an audience restart the experiment.
+
+## D7. Holdout and targeting misses do not fall through (phase 0)
+
+- **Context:** a unit whose layer bucket belongs to experiment E but which fails E's targeting (or is held out) could be offered to another experiment in the layer.
+- **Decision:** no fall-through. The unit gets the default for this layer.
+- **Consequence:** the eligible population of one experiment never depends on another experiment's targeting rules, which keeps experiments in a layer independent of each other's config. Some layer traffic goes unused.
+
+## D8. Exposure dedupe key includes the variant (phase 0)
+
+- **Context:** the brief says dedupe per (unit, experiment).
+- **Decision:** key on (unit, experiment, variant).
+- **Consequence:** identical in normal operation. If a bug ever puts a unit in a second variant, that exposure is still emitted, so analysis can count and exclude cross-variant units instead of silently missing them.
+
+## D9. CUPED pre-period window: before experiment start (phase 0, confirm in phase 3)
+
+- **Context:** the covariate window can end at the experiment start or at each unit's first exposure.
+- **Decision:** a fixed window of N days (default 14) before the **experiment start**.
+- **Consequence:** the covariate is pre-treatment for every unit by construction and the same calendar window for everyone. Units that arrive later have pre-period data from further back, which slightly lowers the correlation for them. Phase 3 can revisit this with measured variance reduction.
+
+## D10. Repo tooling: Go workspace with local module paths; generated code committed (phase 0)
+
+- **Context:** no public module path exists yet. CI and consumers shouldn't need codegen tools just to build.
+- **Decision:** Go modules `abplatform/{proto,sdk,assignment,sink,resultsapi}` tied together by `go.work`. Generated Go code is committed under `proto/gen/go`, and CI fails if `make proto` produces a diff (`make proto-check`). All modules declare `go 1.26`, because grpc v1.85 requires it, which meets the brief's "Go 1.22+".
+- **Consequence:** module paths have no domain, so `go get` from outside the repo won't work until they are renamed to a real host path (a mechanical rename). When a module starts importing another (phase 1), it also needs a `replace` directive so `go mod tidy` works outside workspace mode.
+
+## D11. Python: one uv project for simulator, analysis and orchestration (phase 0)
+
+- **Context:** three Python packages share the event schema and stats code.
+- **Options:** a uv workspace with three projects vs one project with three packages.
+- **Decision:** one root `pyproject.toml` (hatchling) with packages `simulator`, `analysis`, `orchestration`. Runtime dependencies are added in the phase that first needs them.
+- **Consequence:** one lockfile and one venv. The heavy dependencies (PySpark, Dagster) land in the same environment, which is acceptable for a single-repo demo.

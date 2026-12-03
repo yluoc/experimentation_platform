@@ -1,0 +1,9 @@
+go 1.26.0
+
+use (
+	./assignment
+	./proto
+	./resultsapi
+	./sdk/go
+	./sink
+)
