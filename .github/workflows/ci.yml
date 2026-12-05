@@ -32,5 +32,32 @@ jobs:
       - name: Generated code is up to date
         run: make proto-check
 
+      - name: Golden vectors are reproducible
+        run: make vectors-check
+
       - name: Lint and test
         run: make lint test
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+
+      - name: Start Postgres and Redpanda
+        run: make up
+
+      - name: Migrate (checks the DDL applies to a clean database)
+        run: make migrate
+
+      - name: Integration tests (Postgres + Redpanda)
+        run: make test-integration
+
+      - name: Stack logs on failure
+        if: failure()
+        run: docker compose -f deploy/docker-compose.yml logs --tail 200

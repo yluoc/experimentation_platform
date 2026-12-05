@@ -49,12 +49,58 @@ proto-check: proto ## Fail if generated code is out of date with the .proto file
 	git diff --exit-code -- proto/gen
 	@test -z "$$(git ls-files --others --exclude-standard proto/gen)" || { echo "untracked generated files in proto/gen"; exit 1; }
 
+GO_PKGS := ./proto/... ./sdk/go/... ./assignment/... ./sink/... ./resultsapi/...
+
+# Integration tests use the compose stack (`make up`). Each test creates and
+# drops its own database, so they never touch the abplatform database.
+TEST_DATABASE_URL ?= postgres://abp:abp@localhost:5432/abplatform
+TEST_KAFKA_BROKERS ?= localhost:19092
+
 .PHONY: test
-test: test-go test-py ## Run all unit tests
+test: test-go test-py ## Run all unit tests (integration tests skip without the stack)
 
 .PHONY: test-go
 test-go:
-	go test ./proto/... ./sdk/go/... ./assignment/... ./sink/... ./resultsapi/...
+	go test -race $(GO_PKGS)
+
+.PHONY: test-integration
+test-integration: ## Run Go tests including Postgres/Redpanda integration tests (needs `make up`)
+	ABP_TEST_DATABASE_URL=$(TEST_DATABASE_URL) ABP_TEST_KAFKA_BROKERS=$(TEST_KAFKA_BROKERS) \
+		go test -race -count=1 $(GO_PKGS)
+
+BENCH_OUT := docs/results/phase1-bench.txt
+
+.PHONY: bench
+bench: ## Phase 1 benchmarks + config propagation latency -> docs/results/phase1-bench.txt (needs `make up`)
+	@mkdir -p docs/results
+	@{ echo "# Phase 1 benchmarks, produced by: make bench"; \
+	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
+	   echo "# $$(go version)"; \
+	   echo "# cpu: $$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')"; \
+	   echo "# logical cpus: $$(nproc)  physical cores: $$(lscpu -p=Core,Socket | grep -v '^#' | sort -u | wc -l)"; \
+	   echo "# os: $$(uname -sr)"; echo; } > $(BENCH_OUT)
+	@echo '$$ go test ./sdk/go/eval/ -run "^$$" -bench "GetVariant$$|EvaluateAll" -benchmem -count 5 -cpu 1' | tee -a $(BENCH_OUT)
+	go test ./sdk/go/eval/ -run '^$$' -bench 'GetVariant$$|EvaluateAll' -benchmem -count 5 -cpu 1 | tee -a $(BENCH_OUT)
+	@echo '$$ go test ./sdk/go/eval/ -run "^$$" -bench GetVariantParallel -benchmem -count 5 -cpu 1,4,12,$$(nproc)' | tee -a $(BENCH_OUT)
+	go test ./sdk/go/eval/ -run '^$$' -bench GetVariantParallel -benchmem -count 5 -cpu 1,4,12,$$(nproc) | tee -a $(BENCH_OUT)
+	@echo '$$ go test ./sdk/go/client/ ./sdk/go/exposure/ -run "^$$" -bench . -benchmem -count 5 -cpu 1' | tee -a $(BENCH_OUT)
+	go test ./sdk/go/client/ ./sdk/go/exposure/ -run '^$$' -bench . -benchmem -count 5 -cpu 1 | tee -a $(BENCH_OUT)
+	@echo '$$ ABP_BENCH_OUT=$(BENCH_OUT) go test ./assignment/e2e/ -run TestPropagationLatency -count=1' | tee -a $(BENCH_OUT)
+	ABP_TEST_DATABASE_URL=$(TEST_DATABASE_URL) ABP_BENCH_OUT=$(abspath $(BENCH_OUT)) \
+		go test ./assignment/e2e/ -run TestPropagationLatency -count=1 -v | grep -E 'PASS|FAIL|ok'
+	@echo "wrote $(BENCH_OUT)"
+
+.PHONY: vectors
+vectors: ## Regenerate golden test vectors in testdata/ (Python reference implementation)
+	uv run python testdata/gen_vectors.py
+
+.PHONY: vectors-check
+vectors-check: vectors ## Fail if committed golden vectors differ from a fresh generation
+	git diff --exit-code -- testdata
+
+.PHONY: run-assignment
+run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
+	DATABASE_URL=$(TEST_DATABASE_URL) go run ./assignment/cmd/assignment
 
 .PHONY: test-py
 test-py:

@@ -19,9 +19,12 @@ dashboard/dist/
 
 # Editors / OS
 .idea/
+.vscode/
 .DS_Store
 
 # Local Claude Code settings
 .claude/settings.local.json
 
+# files for devs
 /instructions
+notes.md

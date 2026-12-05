@@ -6,6 +6,12 @@ linters:
     - misspell
     - revive
     - unconvert
+  exclusions:
+    rules:
+      # Tests use seeded math/rand on purpose (reproducibility) and write
+      # files to paths they control.
+      - path: _test\.go
+        linters: [gosec]
 formatters:
   enable:
     - gofmt

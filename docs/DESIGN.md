@@ -1,6 +1,6 @@
 # abplatform design
 
-Status: phase 0 draft. Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
+Status: updated in phase 1 (assignment service and SDK built to this spec). Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
 
 ## 1. Goals and non-goals
 
@@ -67,13 +67,13 @@ experiment_bucket(u) = xxhash64(experiment.salt + ":" + u) % 10000
 holdout_bucket(u)    = xxhash64(holdout.salt    + ":" + u) % 10000
 ```
 
-`u` is the unit ID of the experiment's `unit_type`, taken from the caller's unit context.
+`u` is the unit ID of the experiment's `unit_type`, taken from the caller's unit context. All experiments in a layer must use the same `unit_type` (D13): mutual exclusion only holds if they all hash the same ID. The admin API and the SDK compiler both enforce this.
 
 **Evaluation of one layer for unit `u`:**
 
 1. `b = layer_bucket(u)`. Find the running experiment `E` whose live allocation contains `b`. If there is none, the unit is not in any experiment in this layer.
 2. If `u` is in an active holdout that covers `E`, return the default (`inExperiment = false`, no exposure).
-3. If `E` has targeting rules and they evaluate false, return the default. The unit does **not** fall through to another experiment in the layer, because that would make assignment in one experiment depend on another experiment's targeting.
+3. If `E` has targeting rules and they evaluate false, return the default. A condition on an attribute the unit doesn't have is false for every operator, including `NEQ` and `NOT_IN` (D12). The unit does **not** fall through to another experiment in the layer, because that would make assignment in one experiment depend on another experiment's targeting.
 4. `v = experiment_bucket(u)`. Return the variant whose `split` contains `v`, and log an exposure.
 
 **Why layers give mutual exclusion within and independence across** (Tang, Agarwal, O'Brien, Meyer, "Overlapping Experiment Infrastructure: More, Better, Faster Experimentation", KDD 2010):
@@ -85,28 +85,31 @@ holdout_bucket(u)    = xxhash64(holdout.salt    + ":" + u) % 10000
 **Ramping rule.** While an experiment is running:
 
 - **Allowed:** adding layer buckets (new `allocations` rows that are free in the layer). Units in the new buckets enter the experiment; units already in it keep their bucket and their `experiment_bucket`, so their variant cannot change.
-- **Rejected (HTTP 409):** removing or shrinking allocations, changing any variant `split`, changing targeting rules, or adding/removing variants. Any of these needs a **new experiment with a new salt**.
+- **Rejected (HTTP 409):** removing or shrinking allocations; changing any variant `split`, key, control flag or **payload** (a payload change is a different treatment); adding or removing variants; changing targeting rules, holdouts, `unit_type`, the experiment key, the layer, or the primary metric. Any of these needs a **new experiment with a new salt**. Owner, description and hypothesis may still be edited. The check lives in `assignment/ramp` and is property-tested against the real evaluator.
 
 *The contamination this prevents:* if a unit moves from treatment to control mid-experiment, its later metrics are attributed to control while it still carries effects of treatment (learning, novelty, saved state). Control is no longer a clean counterfactual, and the effect estimate is biased toward zero, or in either direction for persistent effects. Shrinking an allocation sends units back to the default experience, which has the same problem for their post-exposure metrics. Changing the split moves units between variants directly. Restarting with a new salt reshuffles everyone, and the analysis starts from new first exposures. Units seen in more than one variant are excluded and counted (§9), which turns any residual contamination into a visible data-quality number instead of hidden bias.
 
-Starting an experiment requires: variant splits cover `[0, 10000)` with no gaps, exactly one control, and at least one allocation. Stopping sets `released_at` on its allocations. The admin API applies a configurable cooldown before freed buckets can be reallocated (default 7 days) to limit carryover.
+Starting an experiment requires: variant splits cover `[0, 10000)` with no gaps, exactly one control, and at least one allocation. Stopping sets `released_at` on its allocations. The admin API applies a configurable cooldown before freed buckets can be reallocated (default 7 days, `-cooldown`) to limit carryover. A draft reserves its buckets as soon as it is created (D17). Deactivating a holdout is allowed while covered experiments run: its units can only *enter* experiments, which is as safe as a ramp-up (D18).
 
 ## 5. Config propagation
 
 - **Publish:** every admin change that affects evaluation runs one transaction: `LOCK TABLE config_versions IN EXCLUSIVE MODE` → apply the change → build the complete `ConfigSnapshot` (running experiments only) → insert with `version = max(version) + 1` → write `audit_log` → `NOTIFY config_published, '<version>'` → commit. The lock serializes publishes, so versions are gap-free and become visible in version order. A Postgres sequence would allow version 6 to commit before version 5, and a watcher at 6 would never see 5.
-- **Snapshot:** immutable, complete (no deltas), and stored as the exact protobuf bytes sent to SDKs. Its size grows with the number of running experiments: a few KB each. Full snapshots make every message self-contained and idempotent, and an SDK can never apply deltas in the wrong order.
-- **Stream:** gRPC `ConfigService.WatchConfig(since_version)` (see [`config.proto`](../proto/abplatform/v1/config.proto)). The server holds the latest snapshot in memory. On connect it sends that snapshot if `version > since_version`, then pushes each new version. A `LISTEN config_published` connection wakes the server, and it reads the new row by version. If Postgres is down, the server keeps serving its in-memory snapshot to existing and new watchers.
-- **SDK:** keeps the current snapshot in an `atomic.Pointer` with rules precompiled. Evaluation never blocks on the network. On disconnect it keeps the **last-known-good** snapshot and reconnects with capped exponential backoff and full jitter (base 100 ms, cap 30 s) using `since_version = current`. On **cold start** (no snapshot yet), `GetVariant` returns `inExperiment = false`, so the caller uses its default, and logs **no** exposure. It exports `config_version` and `config_age_seconds` gauges.
+- **Snapshot:** immutable, complete (no deltas), and stored as the exact protobuf bytes sent to SDKs (deterministic marshaling, SHA-256 stored). Before writing it, the server compiles it with the SDK's own evaluator (`eval.Compile`), so it never publishes a snapshot an SDK would reject. Its size grows with the number of running experiments: a few KB each. Full snapshots make every message self-contained and idempotent, and an SDK can never apply deltas in the wrong order.
+- **Stream:** gRPC `ConfigService.WatchConfig(since_version)` (see [`config.proto`](../proto/abplatform/v1/config.proto)). The server holds the latest snapshot in memory. On connect it sends that snapshot if `version > since_version`, then pushes each new version. A `LISTEN config_published` connection wakes the server, and it reloads the newest row. It also reloads after every reconnect and at least every 30 s (`-resync`), so a missed notification can only delay an update, never lose it. If several versions are published while a send is in flight, a watcher gets only the newest one; snapshots are complete, so nothing is lost. If Postgres is down, the server keeps serving its in-memory snapshot to existing and new watchers.
+- **SDK:** keeps the current snapshot in an `atomic.Pointer` with rules precompiled. Evaluation never blocks on the network. On disconnect it keeps the **last-known-good** snapshot and reconnects with capped exponential backoff and full jitter (base 100 ms, cap 30 s) using `since_version = current`. On **cold start** (no snapshot yet), `GetVariant` returns `inExperiment = false`, so the caller uses its default, and logs **no** exposure. It exports `abp_sdk_config_version`, `abp_sdk_config_stream_connected`, `abp_sdk_config_updates_total` and `abp_sdk_config_rejected_total`. A snapshot that fails to compile is rejected, and the SDK keeps the previous one.
 
 ## 6. Exposure semantics
 
 - **When:** an exposure is logged when `GetVariant` returns `inExperiment = true`, i.e. at evaluation time at the point of use. `Evaluate` (bulk, e.g. for debugging) does not log. Holdout units and targeting misses log nothing for that experiment.
 - **Dedupe:** per SDK process, a bounded LRU (default 100k entries) keyed by `(unit_id, experiment_id, variant)`. A repeat key is counted in `exposures_deduped` and not sent. The variant is in the key on purpose: if a unit ever shows up in a second variant (a bug, or a misconfigured ramp), that exposure is still emitted, so analysis can detect it (§9). Dedupe only reduces volume. Correctness does not depend on it, because analysis uses the *first* exposure per unit and dedupes by `event_id`.
+- **Event IDs:** a random UUIDv4 per exposure, generated in the SDK.
 - **Async batching:** exposures go into a bounded in-memory queue (default 10k events). A background goroutine batches to Kafka (franz-go, linger 50 ms or 1000 events), keyed by `unit_id`.
 - **Backpressure: drop with a counter, never block.** When the queue is full, the event is dropped and `exposures_dropped` increments.
   - *Why not block:* `GetVariant` sits on the product's request path. Blocking would turn a Kafka outage into a product latency or availability incident.
   - *Why dropping is acceptable:* drops are decided by queue state and time, not by variant. So they remove units from both arms in the same proportion: lower power, but no bias, and no SRM.
   - *Residual risk:* if a treatment makes the app emit more events, so the queue fills more often in that arm, drops become variant-correlated. The SRM check (§9) is the backstop, and `exposures_dropped / exposures_emitted` gets an alert threshold.
+  - A dropped exposure's key is removed from the dedupe LRU, so the unit's next evaluation tries again.
+- **Counters** (Prometheus, namespace `abp_sdk`): `exposures_emitted_total` (delivered to the sink), `exposures_dropped_total` (queue full or logger closed), `exposures_deduped_total`, and `exposures_failed_total` (the sink returned an error for their batch; franz-go has already retried).
 
 ## 7. Event schemas
 

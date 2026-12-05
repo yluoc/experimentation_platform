@@ -74,3 +74,54 @@ Each entry: context → options → decision → consequence. Newest last.
 - **Options:** a uv workspace with three projects vs one project with three packages.
 - **Decision:** one root `pyproject.toml` (hatchling) with packages `simulator`, `analysis`, `orchestration`. Runtime dependencies are added in the phase that first needs them.
 - **Consequence:** one lockfile and one venv. The heavy dependencies (PySpark, Dagster) land in the same environment, which is acceptable for a single-repo demo.
+
+## D12. Targeting on a missing attribute is false for every operator (phase 1)
+
+- **Context:** `country NEQ "US"` on a unit with no `country` attribute: should it match?
+- **Options:** (a) treat missing as "not equal", so it matches; (b) every condition on a missing attribute is false.
+- **Decision:** (b), including `NEQ` and `NOT_IN`.
+- **Consequence:** missing data can never widen an audience. A rule that should include units without the attribute has to say so with an OR group. Tested in `sdk/go/eval/targeting_test.go` and mirrored in the Python reference evaluator.
+
+## D13. One unit type per layer (phase 1)
+
+- **Context:** the layer bucket is `xxhash64(layer_salt:unit_id)`. If one experiment in a layer hashes `user_id` and another hashes `device_id`, the same person can land in both, which breaks mutual exclusion.
+- **Decision:** all non-stopped experiments in a layer must share a `unit_type`. The admin API rejects violations (400), and `eval.Compile` rejects such snapshots.
+- **Consequence:** use separate layers for user-level and device-level experiments.
+
+## D14. Payload, key and primary-metric changes are unsafe while running (phase 1)
+
+- **Context:** the phase 0 list of unsafe changes covered allocation, split, targeting and variants. Three more change what an experiment measures.
+- **Decision:** while running, the following are also rejected with 409: a variant's payload (that is a different treatment), the experiment key (SDK callers look it up by key), the layer, and the primary metric (pre-registration). Owner, description and hypothesis stay editable.
+- **Consequence:** results always describe one fixed treatment and one pre-registered primary metric.
+
+## D15. Prometheus client library added (phase 1)
+
+- **Context:** phase 1 requires SDK counters "exposed via Prometheus", but `prometheus/client_golang` isn't in the brief's stack.
+- **Options:** client_golang, or hand-written exposition with only the standard library.
+- **Decision:** client_golang, approved by the project owner on 2026-12-04. Counters are `CounterFunc`s over atomics, registered on a caller-supplied `prometheus.Registerer` (nil means not registered).
+- **Consequence:** one extra dependency in `sdk/go`. The SDK never registers on the global registry by itself.
+
+## D16. Chi-square p-values: small in-repo helper, checked against scipy (phase 1)
+
+- **Context:** the uniformity and independence tests need chi-square p-values in Go. gonum would be a new dependency.
+- **Decision:** a ~60-line regularized incomplete gamma (Numerical Recipes §6.2) in `sdk/go/internal/stattest`, tested against `scipy.stats.chi2.sf` values that `testdata/gen_vectors.py` writes to `testdata/chi2_sf_reference.json` (relative error < 1e-7).
+- **Consequence:** no new runtime dependency. The helper lives in test support code only.
+
+## D17. Drafts reserve their layer buckets (phase 1)
+
+- **Context:** a draft's allocation could be checked for conflicts either at creation or only at start.
+- **Decision:** allocation rows are inserted when the draft is created, so the database's exclusion constraint applies immediately. Deleting the draft frees them.
+- **Consequence:** conflicts surface while editing, not at launch. Abandoned drafts hold buckets until deleted.
+
+## D18. Deactivating a holdout is allowed while covered experiments run (phase 1)
+
+- **Context:** a holdout's units get the default for covered experiments. Deactivating it moves those units into the experiments.
+- **Decision:** allowed, and it publishes a new config. Units only *enter* experiments, never leave or switch variant, which is the same as a ramp-up. Adding a holdout to a running experiment stays unsafe, because units would leave.
+- **Consequence:** a long-running holdout can be ended without stopping the experiments it covered.
+
+## D19. Golden vectors come from an independent Python implementation (phase 1)
+
+- **Context:** the brief asks for golden vectors so any future SDK agrees with Go.
+- **Decision:** `testdata/gen_vectors.py` implements bucketing and full evaluation directly from DESIGN.md §4, not translated from the Go code. It writes 1,000 `(salt, unit_id) -> bucket` cases, including empty strings, Unicode, and IDs longer than the 256-byte stack buffer, plus 400 full-evaluation cases with layers, holdouts and nested targeting. `make vectors-check` (in CI) fails if a regeneration changes the file.
+- **Consequence:** a bug would have to be made identically in both languages to slip through.
+
