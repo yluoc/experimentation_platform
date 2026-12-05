@@ -256,6 +256,41 @@ def ground_truth(cfg, ids, u, codes, factors, ex0, fault_gt, exp_stats, met_stat
     }
 
 
+def registry(cfg: SimConfig, snapshot: dict) -> dict:
+    """The experiment registry the analysis reads (analysis/spec.py).
+
+    This is what the admin API holds for these experiments: ids, variants and
+    split weights (from the snapshot the SDK evaluated), start and stop times,
+    and the analysis settings from the config. It carries no ground truth.
+    """
+    start = cfg.start_us
+    exps = []
+    by_key = {e.key: e for e in cfg.experiments}
+    for layer in snapshot["layers"]:
+        for e in layer["experiments"]:
+            entry = {
+                "experiment_id": int(e["id"]),
+                "key": e["key"],
+                "unit_type": e["unitType"],
+                "started_at": _iso(start),
+                "stopped_at": _iso(start + cfg.days * 86_400_000_000),
+                "variants": [
+                    {
+                        "key": v["key"],
+                        "weight": (v["split"]["end"] - v["split"]["start"]) / 10_000,
+                        "is_control": bool(v.get("isControl", False)),
+                    }
+                    for v in e["variants"]
+                ],
+            }
+            if cfg.pre_days > 0:
+                entry["pre_days"] = cfg.pre_days
+            entry.update(by_key[e["key"]].analysis)
+            exps.append(entry)
+    exps.sort(key=lambda x: x["experiment_id"])
+    return {"config_version": cfg.config_version, "experiments": exps}
+
+
 def _iso(us: int) -> str:
     import datetime as dt
 

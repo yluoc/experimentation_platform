@@ -7,13 +7,15 @@ requires-python = ">=3.11"
 # (numpy/scipy/xxhash/pyspark/dagster); see docs/PROGRESS.md.
 dependencies = [
     "numpy>=2.4.6",
+    "pyspark>=3.5,<3.6",
+    "scipy>=1.17.1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
-    "scipy>=1.17.1",
+    "statsmodels>=0.14",
     "xxhash>=4.1.0",
 ]
 

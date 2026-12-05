@@ -1,0 +1,31 @@
+# Phase 3: delta method vs bootstrap, produced by: make delta-bootstrap
+# date: 2026-12-05T03:19:52Z  commit: e7bd0d7-dirty
+$ uv run python -m analysis.checks.delta_vs_bootstrap
+
+# seed 20261204; model: λ~LogNormal(σ=0.9), sessions~Poisson(λ·0.8·14), impressions~Poisson(8.0/session), CTR~Beta(mean p, concentration 40.0)
+Part 1: delta-method vs user-level bootstrap SE (B = 2000 resamples per arm), p_c = 0.05, p_t = 0.051
+Bootstrap SE has Monte Carlo relative error ≈ 1/sqrt(2B) = 1.6%. Tolerance: |SE_delta/SE_boot − 1| ≤ 5% for n ≥ 2000.
+
+ n/arm rep      R_c  SE_delta(R_c)  SE_boot(R_c)  ratio  SE_delta(Δ)  SE_boot(Δ)  ratio       delta 95% CI (Δ)   bootstrap pct CI (Δ)
+   500   0  0.04656       0.002495      0.002487  1.003     0.003748    0.003818  0.982   [-0.00009, +0.01460]   [+0.00001, +0.01503]
+   500   1  0.05009       0.002393      0.002363  1.013     0.003359    0.003372  0.996   [-0.00779, +0.00538]   [-0.00797, +0.00515]
+   500   2  0.05256       0.002337      0.002356  0.992     0.003366    0.003345  1.006   [-0.01007, +0.00313]   [-0.00992, +0.00312]
+  2000   0  0.05021       0.001199      0.001204  0.996     0.001694    0.001732  0.978   [-0.00287, +0.00378]   [-0.00288, +0.00373]
+  2000   1  0.05005       0.001227      0.001246  0.985     0.001766    0.001770  0.998   [-0.00336, +0.00356]   [-0.00340, +0.00349]
+  2000   2  0.05103       0.001268      0.001285  0.987     0.001861    0.001866  0.997   [-0.00226, +0.00504]   [-0.00212, +0.00497]
+ 10000   0  0.05057       0.000570      0.000569  1.002     0.000816    0.000798  1.023   [-0.00110, +0.00210]   [-0.00109, +0.00207]
+ 10000   1  0.04921       0.000545      0.000545  1.001     0.000774    0.000777  0.996   [-0.00074, +0.00229]   [-0.00076, +0.00229]
+ 10000   2  0.05011       0.000559      0.000565  0.989     0.000778    0.000791  0.983   [-0.00078, +0.00227]   [-0.00077, +0.00233]
+
+n =    500: max |SE_delta/SE_boot − 1| = 1.8%  ok
+n =   2000: max |SE_delta/SE_boot − 1| = 2.2%  ok
+n =  10000: max |SE_delta/SE_boot − 1| = 2.3%  ok
+
+Part 2: coverage of the 95% CI for R_t − R_c (true Δ = +0.0010), n = 2000 users/arm
+  delta method (users independent):       0.9535  (95% CI 0.9434–0.9619, 2000 reps), mean width 0.00706
+  naive per-impression binomial:          0.5685  (95% CI 0.5467–0.5901, 2000 reps), mean width 0.00287
+  bootstrap percentile (B = 500):          0.9550  (95% CI 0.9167–0.9761, 200 reps)
+  naive SE / delta SE (mean width ratio): 0.406
+
+delta SE within tolerance of bootstrap: yes; delta coverage consistent with 95%: yes; naive under-covers: yes
+# 4.1s

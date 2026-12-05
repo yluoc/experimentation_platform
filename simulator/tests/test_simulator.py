@@ -4,6 +4,7 @@ configured effects, and fault injection counts."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import subprocess
 
@@ -353,6 +354,15 @@ def test_cli_parquet_mode_matches_ground_truth(tmp_path):
     gt = json.loads((out / "ground_truth.json").read_text())
     assert gt["seed"] == 3 and gt["config"]["users"] == 2000
     assert (out / "snapshot.json").exists()
+    # The registry the analysis reads: ids and weights match the snapshot, no ground truth.
+    from analysis import spec as analysis_spec
+
+    (x,) = analysis_spec.load(out / "experiments.json")
+    assert (x.key, x.control, x.pre_days) == ("x", "control", 7)
+    assert [v.weight for v in x.variants] == [0.5, 0.5]
+    assert x.experiment_id == gt["experiments"][0]["experiment_id"]
+    assert x.stopped_at - x.started_at == dt.timedelta(days=7)
+    assert "true_effects" not in (out / "experiments.json").read_text()
     check = subprocess.run(
         [
             str(gobin.binary("pqcheck")),

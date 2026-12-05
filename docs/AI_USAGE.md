@@ -39,3 +39,19 @@ All phase 2 code was written by Claude Code. As in phase 1, the checks were desi
 | Assignment via Go CLI | The CLI passes all 400 golden full-evaluation cases. A Python test recomputes 15,000 assignments from the spec with `xxhash` independently of both the Go code and the CLI. |
 | Benchmark numbers | Produced only by `make bench-pipeline`; raw output in `docs/results/phase2-pipeline.txt`. The first draft of the throughput window included a 3 s idle wait and understated throughput. That was fixed (`consumer.Tracker`) before any number was recorded. The claim that fsync dominates the replay was first only a hypothesis, so a measured fsync-on vs fsync-off run was added to the benchmark before the claim went into PROGRESS.md. |
 
+## Phase 3: analysis engine
+
+All phase 3 code was written by Claude Code. Statistical code was not trusted until a check from outside the code agreed with it: a library reference, numerical integration, an exact algebraic identity, a hand-computed dataset, or the simulator's ground truth.
+
+| Artifact | How it was verified |
+|---|---|
+| Welch, relative lift | `scipy.stats.ttest_ind(equal_var=False)` on raw data (t, p, df, CI) to 1e-9. Relative-lift SE checked against a hand-worked example and a finite-difference gradient. |
+| Ratio delta method | Two exact identities to 1e-9: the linearized variance `Var(Y − R X)/(n μx²)`, and the bivariate gradient form with `numpy.cov`. Agreement with a user-level bootstrap and A/A coverage, both in a test and in `docs/results/phase3-delta-vs-bootstrap.txt`. |
+| CUPED | statsmodels OLS `Y ~ 1 + T + X`. This check exposed a real ambiguity in the brief: the "total" slope Cov(X,Y)/Var(X) does **not** equal the OLS coefficient. Switching to the pooled within-variant θ made the identity exact (1e-9) and was recorded as D25 rather than loosening the tolerance. |
+| mSPRT | Λ compared with a numerical integral of the normal mixture (`scipy.integrate.quad`) and with the ratio of two normal densities. The running-min and NaN-look behaviour is unit-tested. τ fixed at the first look is recomputed in the results test. |
+| SRM, BH | `scipy.stats.chisquare`; `statsmodels multipletests(method="fdr_bh")`, including NaN handling. |
+| Precision guard | The first version let a total-cancellation case through, because it produced a centered sum of exactly 0, indistinguishable from constant data. The test was changed to a case the guard can detect, and the ambiguity is documented in the docstring. |
+| Spark job | A hand-written dataset of 23 events, each targeting one rule (pre-exposure events, two-variant unit, zero-metric unit, duplicate, late event, `.tmp` file, stop-time boundary, unregistered experiment). Expected sums were computed by hand in the test's docstring, not by running the job. The data goes through the real sink writer (`bin/emit`). The first run failed on a test-fixture mistake (a stray file broke Spark partition discovery); the job code itself needed no change. |
+| End to end | Simulator ground truth: all 48 CIs cover the true effects on the e2e config (`docs/results/phase3-analysis.txt`). An e2e test with injected duplicates, late events and cross-variant units checks |z| < 5, exclusion counts and the Postgres round trip (exact float equality after `COPY`). |
+| Numbers in docs | Produced only by `make analyze-report` and `make delta-bootstrap`; raw output in `docs/results/phase3-*.txt`. Spark runtimes are quoted from the CLI's own timing output. |
+

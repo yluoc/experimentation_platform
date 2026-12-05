@@ -55,7 +55,7 @@ Bucket ranges use the domain `bucket_range`: a half-open `int4range` `[start, en
 
 Note on naming: the brief describes `allocations` as "bucket ranges per variant". This design has two levels of ranges (§4): `allocations` holds the experiment's ranges in the *layer* hash space, and `variants.split` holds each variant's range in the *experiment* hash space. A unit's variant is fully determined by `(allocations, variants.split)`.
 
-The `results` table is added in phase 3.
+The `results` table (one row per experiment, variant, metric and as-of date; `assignment/migrations/0002_results.sql`) is written by the analysis engine (§9).
 
 ## 4. Bucketing spec
 
@@ -172,7 +172,7 @@ df = (s_t²/n_t + s_c²/n_c)² / [ (s_t²/n_t)²/(n_t−1) + (s_c²/n_c)²/(n_c�
 t  = Δ̂ / SE,   p = 2·(1 − F_t(|t|; df)),   CI = Δ̂ ± t_{1−α/2, df} · SE
 ```
 
-From sufficient statistics: `Ȳ = S1/n`, `s² = (S2 − S1²/n)/(n−1)`, where `S1 = ΣY` and `S2 = ΣY²`. Phase 3 uses a numerically stable (shifted or Welford-combined) form for large `n`.
+From sufficient statistics: `Ȳ = S1/n`, `s² = (S2 − S1²/n)/(n−1)`, where `S1 = ΣY` and `S2 = ΣY²`. Phase 3 computes these directly from the sums in float64. Cancellation costs about `(Ȳ/s)²` in relative accuracy; for our metrics the coefficient of variation is at least about 0.1, so this is negligible. `analysis/stats/moments.py` raises an error rather than return a variance that lost more than about 6 digits.
 
 **Relative lift** `L = Ȳ_t/Ȳ_c − 1`, with variance from the delta method (independent arms):
 
@@ -193,13 +193,13 @@ This needs per-variant `n, ΣX, ΣY, ΣX², ΣY², ΣXY`. A naive per-impression
 **CUPED** (Deng, Xu, Kohavi, Walker, WSDM 2013). Covariate `X_i` = the same metric for the unit in the `N` days (default 14) before the experiment **start**. This is the same window for every unit, entirely pre-treatment. Units with no pre-period data get `X_i = 0` and an indicator, so a new-user rate is reported too. θ is **pooled** across variants:
 
 ```
-θ = Cov(X, Y) / Var(X)          (computed on all units of all variants together)
-Y_i' = Y_i − θ (X_i − X̄)         (X̄ = pooled mean)
+θ = Σ_k Σ_{i∈k} (X_i − X̄_k)(Y_i − Ȳ_k) / Σ_k Σ_{i∈k} (X_i − X̄_k)²     (pooled within variants, D25)
+Y_i' = Y_i − θ (X_i − X̄)         (X̄ = mean over all units of the experiment)
 ```
 
-The Welch test is then run on `Y'`. Because `X` is pre-treatment, `E[X̄_t − X̄_c] = 0` and the estimate stays unbiased. Variance reduction is reported as `1 − Var(Y')/Var(Y)`, which equals `ρ²(X, Y)` in the pooled sample. Phase 3 checks equivalence with OLS `Y ~ 1 + T + (X − X̄)` (statsmodels). Both `Var(Y')` and θ come from the sufficient statistics `ΣX, ΣX², ΣXY` per variant.
+The Welch test is then run on `Y'`, with per-variant `mean(Y'_k) = Ȳ_k − θ(X̄_k − X̄)` and `var(Y'_k) = s²_y − 2θ s_xy + θ² s²_x`. Because `X` is pre-treatment, `E[X̄_t − X̄_c] = 0` and the estimate stays unbiased. With the within-variant θ, the adjusted difference equals the OLS coefficient on the variant dummy in `Y ~ 1 + T + X` exactly (Frisch–Waugh–Lovell); the tests check this against statsmodels to 1e-9. Variance reduction is reported on the effect estimate, `1 − SE²(Δ')/SE²(Δ)`, which is ≈ `ρ²(X, Y)` within variants. Both θ and `Var(Y')` come from the sufficient statistics `n, ΣY, ΣY², ΣX, ΣX², ΣXY` per variant. CUPED applies to mean metrics only; ratio metrics use the raw delta method (D25).
 
-**Sample-ratio mismatch (SRM).** Chi-square goodness of fit of observed exposed-unit counts `O_k` against the configured split weights `w_k`. Note `w_k` is the share of the experiment hash space, which is unaffected by ramping:
+**Sample-ratio mismatch (SRM).** Chi-square goodness of fit of observed exposed-unit counts `O_k` against the configured split weights `w_k`. Note `w_k` is the share of the experiment hash space, which is unaffected by ramping. `O_k` counts the **analyzed** units (after excluding units seen in more than one variant), because those are the units the estimate uses:
 
 ```
 E_k = N · w_k,   χ² = Σ_k (O_k − E_k)² / E_k,   df = K − 1,   flag if p < 0.001
@@ -214,7 +214,9 @@ A flagged experiment's results are marked **untrusted**, and the dashboard shows
 p_t = min( p_{t−1}, 1 / Λ_t ),   p_0 = 1
 ```
 
-Rejecting when `p_t ≤ α` controls the type-I error at α under continuous monitoring. τ² heuristic (finalized in phase 3): `τ = relative MDE × pre-period mean`, with relative MDE defaulting to 2%. It is fixed before the experiment starts from pre-period data, so the prior does not depend on outcomes. Daily cumulative sufficient statistics give `Δ̂_t, V_t` for every day.
+Rejecting when `p_t ≤ α` controls the type-I error at α under continuous monitoring. τ² heuristic (D26): `τ = relative MDE × pre-period mean`, with relative MDE defaulting to 2%. For a mean metric the pre-period mean is the pooled covariate mean `X̄`; for a ratio metric it is the pre-period ratio `ΣX_num/ΣX_den`. It is taken from the **first** daily snapshot and then held fixed, so it uses only pre-treatment data and never changes between looks. The test runs on the raw (not CUPED) estimate: `Δ̂_t, V_t` are the Welch (mean) or delta-method (ratio) difference and its variance from each day's cumulative sufficient statistics. The guarantee assumes independent Gaussian increments, but units keep accruing events in later snapshots, so it is approximate here; phase 4 measures the false-positive rate under daily peeking.
+
+**Decision basis.** Each results row has raw and (for mean metrics) CUPED columns. `decision_basis` says which one the decision fields use: CUPED for mean metrics, raw for ratio metrics. Those fields are `p_value_bh` and `guardrail_status`.
 
 **Multiple metrics.** Raw p-values are always shown. Benjamini–Hochberg is available across *secondary* metrics only. The primary metric is pre-registered (`experiments.primary_metric`). Guardrails are never adjusted.
 
@@ -223,6 +225,13 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 - `FAIL`: the CI lies entirely on the harmful side of 0 (a significant regression).
 - `PASS`: the CI's harmful bound is within `δ` (non-inferiority shown).
 - `INCONCLUSIVE`: anything else (not enough data to rule out a δ regression).
+
+**Implementation (phase 3).** Two layers, as the brief requires:
+
+- `analysis/jobs/` (PySpark) reads `data/{exposures,metrics}/date=*/hour=*/*.parquet`; it never reads `late/` or `*.tmp`. It dedupes each topic by `event_id`, keeping the copy with the earliest `(ingest_ts, partition, offset)`, and builds the exposure table: `t0`, the first variant, and `t_conflict`. It then sums each raw metric per unit and UTC day from `t0`, and accumulates the sums over days. The output is one row per (experiment, variant, metric, as-of day) with `n` and the sums. Every snapshot uses only events before its own end, so the run for day D reproduces what the run for any earlier day would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
+- `analysis/stats/` is pure numpy/scipy, one module per formula, and each has a reference test. `analysis/results.py` turns the sufficient statistics into results rows.
+- A run for date D writes `results/date=D/suffstats.parquet` and `results/date=D/results.parquet` for every as-of day from the start to D, plus `summary.json`. It also upserts the results into the Postgres `results` table, keyed on (experiment, variant, metric, as_of_date) (migration `0002_results.sql`).
+- Experiment definitions come from a registry document, `experiments.json` (`analysis/spec.py`): ids, variants and weights, start and stop times, primary metric, guardrails and `pre_days`. The simulator writes it, and phase 5 will build it from Postgres.
 
 ## 10. Failure modes
 

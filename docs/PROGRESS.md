@@ -160,11 +160,115 @@ make run-sink             # the sink into data/, metrics on :9102
 - The simulator runs every experiment over the same window (one start date). Targeting and holdouts aren't simulated, though the evaluator supports them.
 - Python's assignment step pipes JSON through the Go CLI: about 1 s per 100k users.
 
+## Phase 3: analysis engine (done)
+
+### What's done
+- **Spark layer** (`analysis/jobs/`):
+  - Reads the sink's tree: `exposures/` and `metrics/`, `*.parquet` only, never `late/`.
+  - Dedupes by `event_id`.
+  - Builds the exposure table: first exposure, its variant, and the first exposure in another variant.
+  - Sums each metric per unit from first exposure, counting units without events as 0.
+  - Takes the pre-period covariate over the 14 days before the start (D9 confirmed), with a no-pre-data indicator.
+  - Output: daily cumulative sufficient statistics per (experiment, variant, metric, as-of day).
+- **Stats layer** (`analysis/stats/`, pure numpy/scipy; each formula in a docstring with its reference):
+  - `compare` (Welch, relative-lift delta method), `ratio` (delta method, plus the naive per-impression variance for comparison).
+  - `cuped` (pooled within-variant θ, D25), `srm` (χ², flag at p < 0.001).
+  - `msprt` (normal mixture, always-valid p, τ from the pre-period, D26), `multiple` (BH), `guardrail` (PASS/FAIL/INCONCLUSIVE).
+- **Results** (`analysis/results.py`): one row per (experiment, variant, metric, as_of_date), with:
+  - n, means, absolute and relative effects with CIs, and p-values, raw and CUPED;
+  - θ and variance reduction, always-valid p and τ²;
+  - BH q-values (secondary metrics only), SRM p and flag, guardrail status, multi-variant and no-pre counts.
+  - Written to `results/date=D/{suffstats,results}.parquet` and upserted into Postgres `results` (migration `0002_results.sql`, D27).
+- **Inputs and reports:**
+  - The experiment registry `experiments.json` (`analysis/spec.py`) is written by the simulator; analysis never reads ground truth.
+  - `analysis.report` compares results with `ground_truth.json`.
+  - `analysis.checks.delta_vs_bootstrap` produces the ratio-metric comparison.
+- New dependencies: pyspark 3.5.10, scipy moved to runtime, and statsmodels as a dev-only reference (D28).
+
+### Test results (all pass)
+- `analysis/tests/test_stats.py`, 35 tests. Each function is checked against a reference:
+  - **Welch:** p, t, df and CI vs `scipy.stats.ttest_ind`, to 1e-9.
+  - **Relative-lift delta method:** a hand-worked example plus numerical differentiation.
+  - **Ratio delta method:** equals the linearized variance and the bivariate gradient form, to 1e-9. Within 7% of a 2,000-resample bootstrap SE. A/A coverage > 0.91, while the naive test is < 0.85.
+  - **CUPED:** θ and the adjusted difference equal the statsmodels OLS coefficients to 1e-9 (2 and 3 variants); the SE matches OLS-HC2 within 0.2%.
+  - **SRM:** vs `scipy.stats.chisquare`.
+  - **mSPRT:** Λ vs numerical integration of the mixture (`scipy.integrate.quad`) and vs the ratio of normal densities, to 1e-9.
+  - **BH:** vs `statsmodels multipletests`.
+  - **Guardrails:** a truth table.
+  - **Precision guard:** rejects catastrophic cancellation.
+- `test_jobs.py`, 7 tests: Spark on a hand-written dataset written through the sink's own writer. Exact expected sums cover:
+  - a unit with events before its exposure;
+  - a unit in two variants, excluded from the conflict day on and counted;
+  - a unit with no metrics, counted as 0;
+  - duplicates counted once;
+  - a late event, a `.tmp` file, an event at the stop time and an unregistered experiment, all ignored;
+  - pre-period window bounds.
+- `test_results.py`, 7 tests: wiring of the stats layer: roles, BH only over secondary metrics, decision basis, always-valid p rebuilt from every look, SRM on analyzed counts, a missing variant.
+- `test_e2e.py`, 4 tests: simulator (dups, late events, cross-variant faults) → Parquet → Spark → stats. Every raw and CUPED estimate is within 5 SE of ground truth; the 10% effects are detected; cross-variant units are excluded; CUPED reduces variance by more than 20% on sessions. The Postgres load is idempotent (real Postgres, `make test-integration`).
+
+### Results on simulator output (`make analyze-report` → `docs/results/phase3-analysis.txt`)
+Config `simulator/configs/e2e.toml` (90k users, 14-day test, 14-day pre-period), as of 2026-11-29 (last day):
+- All 28 raw 95% CIs and all 20 CUPED CIs contain the true effect. |z| ≤ 1.41 for every estimate.
+- Example: home_feed `large` (+3% sessions, +15 ms/session latency), n = 28,859 vs 29,940:
+  - sessions: true +3.00%; raw +3.59% [+1.31, +5.86]; CUPED +3.50% [+1.77, +5.23]; variance reduction 42.7%;
+  - latency per session: true +5.64%; estimate +5.59% [+5.38, +5.81]; guardrail **FAIL** (as injected).
+- **CUPED variance reduction:**
+  - sessions: 42.7–43.8%;
+  - impressions, clicks and latency_ms: 37.7–42.9%;
+  - revenue: 0.9–1.0%. Per-user revenue is dominated by rare lognormal purchases that the pre-period does not predict (D9).
+- SRM p-values: 0.285, 0.121 and 0.453. No units in two variants (the e2e config injects none; the e2e test does).
+
+### Delta method vs bootstrap (`make delta-bootstrap` → `docs/results/phase3-delta-vs-bootstrap.txt`)
+- **SE agreement:** at 500, 2,000 and 10,000 users per arm, the delta-method SE is within 2.3% of the user-level bootstrap SE (B = 2,000; the bootstrap's own Monte Carlo error is ≈1.6%).
+- **Coverage of the 95% CI for the CTR difference** (2,000 replications, 2,000 users per arm):
+
+  | Method | Coverage | 95% CI |
+  |---|---|---|
+  | Delta method | 0.9535 | 0.943–0.962 |
+  | Bootstrap percentile (200 replications) | 0.955 | — |
+  | Naive per-impression binomial | 0.5685 | — |
+
+  The naive CIs are 0.41× as wide as they should be.
+
+### Runtime
+- `make analyze` on the e2e simulator output: 28 days read, 3.77M metric rows, 3 experiments, 14 daily snapshots each.
+  - Spark: 25.7–31.0 s on this machine (local[*], 16 shuffle partitions).
+  - Stats layer: 0.24 s for 686 results rows.
+
+### How to run it
+```bash
+export PATH=$HOME/.local/opt/go/bin:$HOME/go/bin:$PATH
+make up
+make test                  # unit tests incl. Spark job and e2e analysis (Postgres test skipped)
+make test-integration      # + Postgres results load
+make simulate              # fast simulator output into data/runs/fast (or make simulate-e2e)
+make analyze DATE=2026-11-29                 # migrate, Spark + stats, Parquet + Postgres results
+make analyze ANALYZE_RUN=data/runs/e2e ANALYZE_DATA=data/e2e DATE=2026-11-29   # the Kafka-path data
+make analyze-report        # simulate + analyze + ground-truth table -> docs/results/phase3-analysis.txt
+make delta-bootstrap       # -> docs/results/phase3-delta-vs-bootstrap.txt
+psql postgres://abp:abp@localhost:5432/abplatform -c "SELECT * FROM results WHERE as_of_date = '2026-11-29' AND NOT is_control"
+
+# directly
+uv run python -m analysis --data data/runs/fast/data --registry data/runs/fast/experiments.json \
+    --date 2026-11-29 --out data/runs/fast/results [--no-postgres] [--alpha 0.05] [--mde 0.02]
+uv run python -m analysis.report --results data/runs/fast/results \
+    --ground-truth data/runs/fast/ground_truth.json --date 2026-11-29
+```
+`data/runs/e2e` was produced before `experiments.json` existed; re-run `make simulate-e2e` to get it.
+
+### What's left / known issues
+- No CUPED for ratio metrics (D25). CTR and latency per session use the raw delta method.
+- mSPRT validity is approximate for cumulative unit-level sums (D26), and τ is sized for the end of the test. Phase 4 measures both.
+- Each run recomputes all snapshots since the start: O(days × units). That's fine at this scale; a long-running experiment would want incremental daily sums.
+- Exposures more than 48h late are never analysed. A unit whose only exposure was that late is missing: 0.5% of units in the e2e run, symmetric across arms (D27).
+- Read-side partition pruning keeps one extra day before the pre-period. Only events whose clock ran more than a day ahead of ingest could fall outside it.
+- `make analyze` writes the compose database's `results` table. There is no per-run isolation beyond the (experiment, variant, metric, as_of_date) key.
+
 ## Notes for later
-- **Phase 3:** read only `data/{exposures,metrics}/date=*/hour=*/*.parquet` (never `late/`, never `*.tmp`). Dedupe by `event_id` (D24). Timestamps are Parquet `TIMESTAMP(MICROS, UTC)`, written by parquet-go v0.33; Spark 3.5 reading them hasn't been checked yet.
-- **Phase 3/4:** `ground_truth.json` → `experiments[].true_effects[variant][metric]` has `relative`, `absolute`, `control_mean` and `variant_mean` for sessions, impressions, clicks, revenue, latency_ms, ctr and latency_per_session. Pre-period data starts `pre_days` before `experiment_start` (D9 window).
+- **Phase 4:** `ground_truth.json` → `experiments[].true_effects[variant][metric]` has `relative`, `absolute`, `control_mean` and `variant_mean` for sessions, impressions, clicks, revenue, latency_ms, ctr and latency_per_session. Pre-period data starts `pre_days` before `experiment_start` (D9 window).
+- **Phase 4:** the stats layer takes plain sums (`analysis/stats`, `analysis/results.analyze(spec, suffstats_rows)`), so validation can build `SUFFSTATS_SCHEMA`-shaped rows from simulated arrays without Spark. Measure mSPRT FPR under daily peeking (D26) and CUPED on revenue (≈1% here).
 - **Phase 4:** for thousands of runs, call `simulator.simulate.simulate()` in-process and aggregate the event arrays directly (no Parquet). The e2e consistency check (§11.6) can compare that with Spark on `make simulate` output from the same seed.
+- **Phase 5:** the analysis is one call per date (`python -m analysis ... --date D`), idempotent, and reads the registry from `experiments.json`. Dagster needs to build that registry from Postgres (`experiments`, `variants` split widths / 10000, `started_at`/`stopped_at`, `primary_metric`; guardrails need a home in the schema).
 - **Phase 5:** the sink's watermark for "hour H is complete" isn't implemented. Freshness can use `abp_sink_consumer_lag` plus the newest `ingest_ts` per hour.
-- **Phase 3:** PySpark 3.5 officially supports Java 8/11/17. This machine has OpenJDK 21. Check compatibility or install JDK 17.
-- **Phase 6:** Node.js isn't installed on this machine. The results API can reuse the `store` error-mapping pattern in `assignment/admin`.
+- **Phase 6:** Node.js isn't installed on this machine. The results API can reuse the `store` error-mapping pattern in `assignment/admin`. It reads the `results` table: control rows have null effect columns; `decision_basis` says whether to headline the CUPED or the raw columns; `srm_flag` drives the untrusted banner.
 - **Phase 7:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10). Dockerfile for `cmd/assignment`.

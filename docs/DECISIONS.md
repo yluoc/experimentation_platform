@@ -61,6 +61,7 @@ Each entry: context → options → decision → consequence. Newest last.
 - **Context:** the covariate window can end at the experiment start or at each unit's first exposure.
 - **Decision:** a fixed window of N days (default 14) before the **experiment start**.
 - **Consequence:** the covariate is pre-treatment for every unit by construction and the same calendar window for everyone. Units that arrive later have pre-period data from further back, which slightly lowers the correlation for them. Phase 3 can revisit this with measured variance reduction.
+- **Phase 3 confirmation:** kept. Measured on `make analyze-report` (e2e config, 90k users; `docs/results/phase3-analysis.txt`), the CUPED variance reduction on the effect estimate is 42–44% for sessions and 38–43% for the other count metrics, against a theoretical ceiling of ρ² within variants. Revenue gets only about 1%: per-user revenue is dominated by rare, lognormal purchases that the pre-period cannot predict. The alternative window (before each unit's first exposure) would raise the correlation slightly for late arrivals. It would also make the window depend on exposure time, which treatment can influence when exposure is triggered by behaviour. It was not adopted.
 
 ## D10. Repo tooling: Go workspace with local module paths; generated code committed (phase 0)
 
@@ -186,3 +187,49 @@ Each entry: context → options → decision → consequence. Newest last.
   - Analysis needs no cross-day state for this: a duplicate has the same `ts`, so it lands in the same date and hour partition as the original. The exception is when one copy arrives more than 48h late; it goes to `late/`, which analysis does not read.
   - The duplicate rate stays measurable, which is a data-quality signal (DESIGN.md §10).
   - Measured in `make simulate-e2e`: 1,691 exposure and 37,250 metric duplicates injected; exactly that many repeated `event_id`s in the Parquet output, and zero repeated (partition, offset).
+
+## D25. CUPED θ is the pooled within-variant slope; no CUPED for ratio metrics (phase 3)
+
+- **Context:** the brief says "θ = Cov(X, Y)/Var(X) pooled across variants" and asks to check equivalence with OLS on the covariate. The covariance over all units ignoring variants (the "total" slope) and the regression coefficient in `Y ~ 1 + T + X` are different numbers: the total slope also contains a between-variant term (effect × covariate imbalance).
+- **Options:** (a) the total slope, which matches OLS only approximately; (b) the within-variant slope `Σ_k Σ_i (X−X̄_k)(Y−Ȳ_k) / Σ_k Σ_i (X−X̄_k)²`, "pooled" in the same sense as a pooled variance.
+- **Decision:** (b). For ratio metrics (CTR, latency per session), CUPED is not implemented. It needs covariates for both numerator and denominator, and four extra cross sums per metric (Deng et al. 2018, §4).
+- **Consequence:**
+  - The CUPED difference equals the OLS treatment coefficient exactly. It is tested against statsmodels to 1e-9 with two and three variants. The Welch SE of `Y'` matches OLS-HC2 to 0.2%; it treats θ as known, a O(1/n) difference.
+  - Both choices are unbiased (X is pre-treatment) and asymptotically equivalent, so nothing downstream depends on this beyond exactness of the check.
+  - Ratio metrics report raw delta-method results only (`decision_basis = 'raw'`). Adding ratio CUPED later would mean new suffstats columns, not a schema change to `results`.
+
+## D26. mSPRT mixing variance τ² from the pre-period, fixed at the first look (phase 3)
+
+- **Context:** the mSPRT's guarantee holds for any τ fixed in advance. Power is best when τ is close to the plausible effect size (Johari et al. 2022, §5). τ must not depend on outcomes.
+- **Options:** (a) one global τ per metric; (b) τ from the control mean at each look, which is data-dependent and changes over time; (c) `τ = mde_rel × pre-period mean`, taken from pre-treatment data at the first look and held fixed.
+- **Decision:** (c), with `mde_rel = 0.02` (CLI `--mde`). For ratio metrics, the pre-period ratio. The test runs on the raw estimate (not CUPED), so the look sequence does not depend on a θ that is re-fitted each day.
+- **Consequence:**
+  - Every run recomputes the same τ, because the first snapshot never changes, so always-valid p-values are reproducible across runs.
+  - The pre-period is a 14-day window, while day-t outcomes cover at most t days since exposure. So τ is about right at the end of a 14-day test and too large early on. That costs early power, not validity.
+  - The theoretical guarantee assumes independent Gaussian increments. Cumulative per-unit sums only approximate that, so phase 4 must measure the false-positive rate under daily peeking (DESIGN.md §11.4).
+
+## D27. Analysis I/O: registry JSON, full recompute per run date, results loaded with psql (phase 3)
+
+- **Context:** the analysis needs experiment definitions, must be idempotent for Dagster backfills (phase 5), and must write Postgres from Python.
+- **Decisions:**
+  - **Registry.** Experiments come from `experiments.json` (`analysis/spec.py`). The simulator writes it next to its output, with no ground truth in it; phase 5 will build it from Postgres. Analysis never reads `ground_truth.json`, and only the report does.
+  - **Recompute.** A run for date D recomputes every daily snapshot from the experiment start to D from the current data. It overwrites `results/date=D/` and upserts every (experiment, variant, metric, as_of_date) row: delete the matching keys, then insert, in one transaction. Late events inside the 48h window are therefore picked up by later runs, and re-running a date gives the same rows.
+  - **Postgres loading.** It goes through `psql` and `COPY ... FROM STDIN` (CSV, floats written with `repr`, so they round-trip exactly). psql is already used by `deploy/migrate.sh`, which avoids a Python Postgres driver that isn't in the stack.
+  - **SRM counts.** SRM runs on the analyzed unit counts, after excluding multi-variant units.
+- **Consequence:**
+  - Each run costs O(days) snapshots; 25–31 s for the 28-day, 4M-event e2e dataset on this machine.
+  - The `results` table has no FK to `experiments`, so simulated experiments can be analysed without registering them.
+  - Units whose only exposure arrived more than 48h late are never counted. In the e2e run, 232 of 44,429 exposed units in `checkout_button` were lost this way (0.5%, symmetric across arms).
+
+## D28. Python dependencies for phase 3; Spark 3.5 on Java 21 (phase 3)
+
+- **Context:** the stack names PySpark 3.5, scipy, and scipy/statsmodels as reference implementations. PySpark 3.5 documents Java 8/11/17, and this machine has OpenJDK 21.
+- **Decision:**
+  - Added `pyspark>=3.5,<3.6` (resolved 3.5.10) and moved `scipy` from dev to runtime dependencies.
+  - `statsmodels` is a dev-only dependency, used solely as the reference in tests (OLS for CUPED, BH).
+  - No pyarrow and no pandas at runtime: Spark writes the Parquet, and results are collected as rows.
+  - Spark runs on the installed JDK 21.
+- **Consequence:**
+  - Spark 3.5.10 on JDK 21 reads the sink's `TIMESTAMP(MICROS, UTC)` columns correctly and passes every test, including the hand-written dataset with exact expected sums.
+  - The session forces UTC both for Spark SQL and for the JVM.
+  - If a future Spark/JDK combination misbehaves, pin JDK 17 instead.

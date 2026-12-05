@@ -64,9 +64,10 @@ test-go:
 	go test -race $(GO_PKGS)
 
 .PHONY: test-integration
-test-integration: ## Run Go tests including Postgres/Redpanda integration tests (needs `make up`)
+test-integration: bins ## Run Go and Python tests including Postgres/Redpanda integration tests (needs `make up`)
 	ABP_TEST_DATABASE_URL=$(TEST_DATABASE_URL) ABP_TEST_KAFKA_BROKERS=$(TEST_KAFKA_BROKERS) \
 		go test -race -count=1 $(GO_PKGS)
+	ABP_TEST_DATABASE_URL=$(TEST_DATABASE_URL) uv run pytest
 
 BENCH_OUT := docs/results/phase1-bench.txt
 
@@ -158,6 +159,44 @@ bench-pipeline: bins ## Sink throughput + produce->Parquet latency + e2e/direct 
 	$(MAKE) --no-print-directory simulate SIM_FLAGS=--fsync
 	@uv run python deploy/summarize_run.py $(FAST_RUN) | tee -a $(PIPE_OUT)
 	@echo "wrote $(PIPE_OUT)"
+
+# ---- phase 3: analysis engine ----
+
+DATE         ?= 2026-11-29
+ANALYZE_RUN  ?= $(FAST_RUN)
+ANALYZE_DATA ?= $(ANALYZE_RUN)/data
+
+.PHONY: analyze
+analyze: migrate ## Spark suffstats + stats for DATE -> <run>/results and Postgres `results` (needs `make up`, simulator output)
+	DATABASE_URL=$(TEST_DATABASE_URL) uv run python -m analysis --data $(ANALYZE_DATA) \
+		--registry $(ANALYZE_RUN)/experiments.json --date $(DATE) --out $(ANALYZE_RUN)/results
+
+DELTA_OUT   := docs/results/phase3-delta-vs-bootstrap.txt
+ANALYSIS_OUT := docs/results/phase3-analysis.txt
+
+.PHONY: delta-bootstrap
+delta-bootstrap: ## Ratio metric: delta method vs bootstrap, naive per-impression coverage -> docs/results/phase3-delta-vs-bootstrap.txt
+	@mkdir -p docs/results
+	@{ echo "# Phase 3: delta method vs bootstrap, produced by: make delta-bootstrap"; \
+	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
+	   echo '$$ uv run python -m analysis.checks.delta_vs_bootstrap'; echo; } > $(DELTA_OUT)
+	uv run python -m analysis.checks.delta_vs_bootstrap | tee -a $(DELTA_OUT)
+
+.PHONY: analyze-report
+analyze-report: bins ## make simulate + make analyze + comparison with ground truth -> docs/results/phase3-analysis.txt (needs `make up`)
+	$(MAKE) --no-print-directory simulate
+	$(MAKE) --no-print-directory analyze ANALYZE_RUN=$(FAST_RUN) DATE=$(DATE)
+	@mkdir -p docs/results
+	@{ echo "# Phase 3: analysis of simulator output vs ground truth, produced by: make analyze-report"; \
+	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
+	   echo "# config: $(SIM_CONFIG); as-of date $(DATE); estimates are relative lifts (treatment/control − 1)"; \
+	   echo "# z = (estimate − truth)/SE; cov = 95% CI contains the true effect; var.red = CUPED variance reduction"; \
+	   echo; \
+	   echo '$$ cat $(FAST_RUN)/results/date=$(DATE)/summary.json'; cat $(FAST_RUN)/results/date=$(DATE)/summary.json; echo; \
+	   echo '$$ uv run python -m analysis.report --results $(FAST_RUN)/results --ground-truth $(FAST_RUN)/ground_truth.json --date $(DATE)'; \
+	 } > $(ANALYSIS_OUT)
+	uv run python -m analysis.report --results $(FAST_RUN)/results --ground-truth $(FAST_RUN)/ground_truth.json --date $(DATE) | tee -a $(ANALYSIS_OUT)
+	@echo "wrote $(ANALYSIS_OUT)"
 
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)

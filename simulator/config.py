@@ -43,6 +43,9 @@ class Experiment:
     allocation: tuple[tuple[int, int], ...] = ((0, NUM_BUCKETS),)
     # effects[variant_key][metric] -> Effect. Missing entries mean no effect.
     effects: dict[str, dict[str, Effect]] = field(default_factory=dict)
+    # Passed through to experiments.json for the analysis (validated there):
+    # primary_metric, guardrails.
+    analysis: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -130,8 +133,14 @@ def _experiment(d: dict) -> Experiment:
             else:
                 effects[vkey][metric] = Effect(float(spec["value"]), spec.get("kind", "relative"))
     alloc = tuple((int(a), int(b)) for a, b in d.get("allocation", [[0, NUM_BUCKETS]]))
+    analysis = {k: d[k] for k in ("primary_metric", "guardrails") if k in d}
     return Experiment(
-        key=d["key"], layer=d["layer"], variants=variants, allocation=alloc, effects=effects
+        key=d["key"],
+        layer=d["layer"],
+        variants=variants,
+        allocation=alloc,
+        effects=effects,
+        analysis=analysis,
     )
 
 

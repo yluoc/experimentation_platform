@@ -27,6 +27,8 @@ late_rate = 0.01
 [[experiments]]
 key = "checkout_button"
 layer = "checkout"
+primary_metric = "revenue"        # analysis settings, copied to experiments.json
+guardrails = ["latency_per_session"]
 allocation = [[0, 5000]]
 variants = [
   { key = "control", weight = 0.5, control = true },
@@ -39,6 +41,7 @@ clicks = 0.02         # +2% CTR
 [[experiments]]
 key = "checkout_copy"
 layer = "checkout"
+primary_metric = "sessions"
 allocation = [[5000, 10000]]
 variants = [
   { key = "control", weight = 0.5, control = true },
@@ -50,6 +53,8 @@ sessions = 0.02
 [[experiments]]
 key = "home_feed"
 layer = "home"
+primary_metric = "sessions"
+guardrails = ["latency_per_session"]
 variants = [
   { key = "control", weight = 0.34, control = true },
   { key = "small", weight = 0.33 },

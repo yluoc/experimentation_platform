@@ -10,7 +10,8 @@ Modes:
   parquet  write Parquet directly with the sink's own writer (no Kafka)
   tsv      only write events.tsv (debugging)
 
-Every run writes <out>/ground_truth.json and <out>/snapshot.json.
+Every run writes <out>/ground_truth.json, <out>/snapshot.json and <out>/experiments.json
+(the experiment registry the analysis reads; it carries no ground truth).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from simulator import config as config_mod
 from simulator import gobin
-from simulator.simulate import simulate, write_events
+from simulator.simulate import registry, simulate, write_events
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -106,6 +107,8 @@ def main(argv=None) -> int:
     data_dir = Path(a.data_dir) if a.data_dir else out / "data"
     gt["output"] = {"mode": a.mode, "data_dir": str(data_dir) if a.mode == "parquet" else None}
     (out / "ground_truth.json").write_text(json.dumps(gt, indent=2, sort_keys=True) + "\n")
+    reg = registry(res.cfg, res.snapshot)
+    (out / "experiments.json").write_text(json.dumps(reg, indent=2) + "\n")
 
     t1 = time.monotonic()
     if a.mode == "tsv":
