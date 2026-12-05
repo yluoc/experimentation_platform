@@ -48,6 +48,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--seed", type=int)
     p.add_argument("--users", type=int)
     p.add_argument("--drop-treatment-exposures", type=float)
+    p.add_argument("--drop-mode", choices=config_mod.DROP_MODES)
     p.add_argument("--duplicate-rate", type=float)
     p.add_argument("--late-rate", type=float)
     p.add_argument("--cross-variant-units", type=float)
@@ -64,6 +65,7 @@ def apply_overrides(cfg: config_mod.SimConfig, a: argparse.Namespace) -> config_
         name: getattr(a, name)
         for name in (
             "drop_treatment_exposures",
+            "drop_mode",
             "duplicate_rate",
             "late_rate",
             "cross_variant_units",

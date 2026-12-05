@@ -28,3 +28,6 @@ dashboard/dist/
 # files for devs
 /instructions
 notes.md
+
+# large generated output
+docs/results/validation/runs_*.csv.gz

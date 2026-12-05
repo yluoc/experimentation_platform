@@ -16,7 +16,8 @@ def session(shuffle_partitions: int = 16, driver_memory: str = "4g") -> SparkSes
     """
     master = os.environ.get("ABP_SPARK_MASTER", "local[*]")
     spark = (
-        SparkSession.Builder().master(master)
+        SparkSession.Builder()
+        .master(master)
         .appName("abplatform-analysis")
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.driver.extraJavaOptions", "-Duser.timezone=UTC")

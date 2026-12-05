@@ -261,6 +261,8 @@ A simulator with known ground truth produces sufficient statistics directly (fas
 
 If a check fails, the bug gets fixed, not the test tuned, and the bug is recorded in DECISIONS.md.
 
+**Implementation (phase 4):** `validation/` (`make validate`). The fast path is the simulator's own model, a numpy twin of the Spark suffstats job and the production `analysis.results` (D29). §5 also uses an outcome-dependent drop mode (D30). Results and charts: [VALIDATION.md](VALIDATION.md).
+
 ## 12. Simulator (phase 2)
 
 The simulator ([`simulator/`](../simulator/)) produces traffic with **known ground truth**, for the pipeline and for the validation suite (§11).

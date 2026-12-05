@@ -264,10 +264,75 @@ uv run python -m analysis.report --results data/runs/fast/results \
 - Read-side partition pruning keeps one extra day before the pre-period. Only events whose clock ran more than a day ahead of ingest could fall outside it.
 - `make analyze` writes the compose database's `results` table. There is no per-run isolation beyond the (experiment, variant, metric, as_of_date) key.
 
+## Phase 4: validation suite (done)
+
+### What's done
+- **`validation/`** (new package):
+  - `sim.py`: one in-memory simulated experiment through the simulator's model, its faults and exact ground truth.
+  - `fastpath.py`: a numpy twin of the Spark suffstats job.
+  - `suite.py`: the checks, run in parallel with a memory-aware process pool.
+  - `stats.py`: Clopper–Pearson rates, mean CIs, sample sizes, SRM power, QQ bands.
+  - `plots.py`: matplotlib charts.
+  - `e2e.py`: the Kafka-path comparison.
+  - `report.py`: `summary.md`, generated from the JSON.
+  - CLI: `python -m validation {run,e2e,plots,summary}`.
+- **Checks** (DESIGN.md §11):
+  1. A/A (2,000 runs × 3 metric types, raw and CUPED).
+  2. Coverage, bias and power over 9 cells × 1,000 runs, plus the sample size for 80% power, verified by simulating at that size.
+  3. CTR: naive vs delta method.
+  4. 28 daily looks: naive vs mSPRT, plus the power cost.
+  5. SRM at 0.5/1/2% drops in two modes, with detection vs theory, false alarms, and bias.
+  6. Kafka → sink → Spark vs fast path.
+- **Simulator:** `faults.drop_mode = "light_users"` (`--drop-mode`), an outcome-dependent exposure loss (D30). The default `uniform` mode is unchanged.
+- **Docs:** [VALIDATION.md](VALIDATION.md) with the summary table, the raw outputs in `docs/results/validation/`, and D29–D32.
+- **Dependencies:** matplotlib (dev-only, approved; D31).
+- **Repo:** the Spark pytest fixture moved to a repo-root `conftest.py`, so `analysis/` and `validation/` tests share it.
+
+### Headline results (`make validate` → `docs/results/validation/summary.md`)
+- **A/A false-positive rate,** 2,000 runs: sessions 0.041 / 0.044 (raw / CUPED), revenue 0.053 / 0.054, CTR 0.051. Every 95% CI contains 0.05.
+- **Coverage:** raw 0.9497 pooled over 27,000 runs (per cell 0.939–0.960); CUPED 0.9479 over 18,000.
+- **CUPED:** variance reduction 43.8% on sessions and 0.9–1.1% on revenue. 80% power for +2% sessions needs 149,848 users raw vs 84,177 with CUPED (44% fewer). Simulated power at those sizes is 0.797 / 0.796.
+- **CTR:** delta-method coverage 0.952; the naive per-impression test covers 0.580, with CIs 0.41× as wide.
+- **Peeking (28 looks):** naive FPR 0.17–0.29; mSPRT 0.000–0.009. mSPRT power for +5% sessions is 0.17 (τ 2%) / 0.34 (τ 5%) vs 0.74 at a fixed horizon (D32).
+- **SRM:** detection matches noncentral-χ² theory in all 6 fault cells (e.g. 2% drop: 0.84–0.87 vs 0.86). False alarms are 0.0007 over 16,300 fault-free runs. A 2% light-user drop biases an A/A sessions lift by +1.18 pp.
+- **End to end:** identical counts; max relative difference 9.3e-15 (suffstats) and 3.5e-11 (results).
+
+### Tests (all pass)
+- `validation/tests/test_fastpath.py`: Spark and the fast path agree to 1e-12 on sink-written Parquet with duplicates, late events beyond the window, cross-variant units, a 3-variant experiment with unsorted variant keys and a partial last day. The analysis results are equal too, and the last-day-only mode equals the full computation.
+- `validation/tests/test_validation.py`:
+  - helpers vs statsmodels (Clopper–Pearson, `NormalIndPower`), and SRM power vs a Monte Carlo through `srm_test`;
+  - the ground truth of `sim.run`, and the outcome dependence of `light_users`;
+  - a smoke run of every check, every chart, the CSV round trip and the summary on a tiny plan.
+- Simulator: `drop_mode` validation and the CLI override.
+
+### Runtime
+`make validate`: 1,486 s on this machine (24 logical CPUs, 15 GB RAM), of which `validate-sim` is 1,343 s (A/A 18 s, power 381 s, n80 342 s, peeking 235 s, SRM 362 s). The rest is the Kafka replay plus 25 s of analysis and comparison.
+A 10k-user, 14-day run takes 0.1 s; a 200k-user run takes 1.4 s and 0.8 GB, so the process pool is sized from available memory.
+
+### How to run it
+```bash
+export PATH=$HOME/.local/opt/go/bin:$HOME/go/bin:$PATH
+make up
+make test                          # includes the fast-path-vs-Spark equivalence test
+make validate                      # everything, ~25 min -> docs/results/validation + summary.md
+make validate-sim VAL_SCALE=0.1    # §1–§5 only, 10x fewer runs (no stack needed)
+make validate-kafka                # §6 only (needs the stack)
+uv run python -m validation plots  # rebuild charts from the saved runs
+uv run python -m validation summary
+```
+`make validate-sim` writes to `docs/results/validation` and replaces the committed results, so use `--out` for experiments:
+```bash
+uv run python -m validation run --out /tmp/v --scale 0.05
+```
+
+### What's left / known issues
+- **mSPRT power (D32):** the default τ = 2% × the 14-day pre-period mean targets effects about half the MDE on 28-day tests, and the mixture test is conservative anyway. The user should decide on (b) horizon-scaled τ or (c) a fixed-horizon headline before phase 6.
+- **Revenue relative lift at small n** carries the O(1/n) ratio-estimator bias (+0.5 pp at 5k users, +0.03 pp at 80k). CIs still cover. A bias-corrected relative lift is possible but not needed at platform scale.
+- **SRM detection at ~95k units per arm** catches a 1% loss only 15% of the time. That's inherent to a χ² test at α = 0.001, not a bug.
+- **Size and runtime:** the per-run CSVs are 9.4 MB gzipped in `docs/results/validation/`. `make validate` takes ~25 min.
+
 ## Notes for later
-- **Phase 4:** `ground_truth.json` → `experiments[].true_effects[variant][metric]` has `relative`, `absolute`, `control_mean` and `variant_mean` for sessions, impressions, clicks, revenue, latency_ms, ctr and latency_per_session. Pre-period data starts `pre_days` before `experiment_start` (D9 window).
-- **Phase 4:** the stats layer takes plain sums (`analysis/stats`, `analysis/results.analyze(spec, suffstats_rows)`), so validation can build `SUFFSTATS_SCHEMA`-shaped rows from simulated arrays without Spark. Measure mSPRT FPR under daily peeking (D26) and CUPED on revenue (≈1% here).
-- **Phase 4:** for thousands of runs, call `simulator.simulate.simulate()` in-process and aggregate the event arrays directly (no Parquet). The e2e consistency check (§11.6) can compare that with Spark on `make simulate` output from the same seed.
+- **Phase 6:** the scorecard should headline the fixed-horizon result at the planned end and treat the mSPRT as an early-stopping monitor, and show an SRM flag as blocking: VALIDATION.md §5 shows a +1.2 pp false win under a 2% outcome-dependent exposure loss (D32).
 - **Phase 5:** the analysis is one call per date (`python -m analysis ... --date D`), idempotent, and reads the registry from `experiments.json`. Dagster needs to build that registry from Postgres (`experiments`, `variants` split widths / 10000, `started_at`/`stopped_at`, `primary_metric`; guardrails need a home in the schema).
 - **Phase 5:** the sink's watermark for "hour H is complete" isn't implemented. Freshness can use `abp_sink_consumer_lag` plus the newest `ingest_ts` per hour.
 - **Phase 6:** Node.js isn't installed on this machine. The results API can reuse the `store` error-mapping pattern in `assignment/admin`. It reads the `results` table: control rows have null effect columns; `decision_basis` says whether to headline the CUPED or the raw columns; `srm_flag` drives the untrusted banner.

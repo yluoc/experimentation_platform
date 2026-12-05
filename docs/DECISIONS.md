@@ -233,3 +233,45 @@ Each entry: context → options → decision → consequence. Newest last.
   - Spark 3.5.10 on JDK 21 reads the sink's `TIMESTAMP(MICROS, UTC)` columns correctly and passes every test, including the hand-written dataset with exact expected sums.
   - The session forces UTC both for Spark SQL and for the JVM.
   - If a future Spark/JDK combination misbehaves, pin JDK 17 instead.
+
+## D29. Validation fast path: the simulator's model plus a numpy twin of the Spark job (phase 4)
+
+- **Context:** the validation suite needs about 20,000 simulated experiments. Through Kafka, the sink and Spark, one run takes minutes, so thousands are impossible. The phase allows "direct-Parquet mode or sufficient statistics in numpy", but statistics validated on a separate generator or a separate aggregation would not validate the production path.
+- **Options:** (a) direct-Parquet mode plus Spark for every run (≈30 s each, still too slow); (b) a separate, simplified unit-level generator in numpy; (c) the simulator's own model code (`simulator.model`: users, sessions, metric events, exact ground truth), a numpy reimplementation of `analysis/jobs/suffstats.py`, and the production `analysis.results.analyze`.
+- **Decision:** (c), in `validation/sim.py` and `validation/fastpath.py`.
+  - Assignment is a seeded categorical draw with the configured weights, not the Go SDK. That avoids a subprocess per run; the SDK's hashing is validated in phase 1.
+  - Delivery faults (duplicates, lateness) are skipped in the bulk runs. `fastpath.events_from_sim` applies the sink's late rule and the dedupe when a full simulator run is given.
+- **Consequence:**
+  - The fast path must produce the same rows as Spark, and that is tested two ways:
+    - `validation/tests/test_fastpath.py` (in `make test`): sink-written Parquet with duplicates, late events beyond 48h, cross-variant units, a 3-variant experiment and a partial last day. Spark and the fast path agree to 1e-12 relative, with identical counts.
+    - `make validate-kafka` (§6): one experiment through Redpanda and the sink.
+  - Only the statistics code is shared between the bulk runs and production. A bug in the Spark job's semantics would show up as a fast-path mismatch, not as a passing validation.
+  - A 10k-user, 14-day run takes 0.1 s, and a 200k-user run takes 1.4 s and 0.8 GB, so `make validate-sim` sizes its process pool from available memory.
+
+## D30. An outcome-dependent SRM fault: `drop_mode = "light_users"` (phase 4)
+
+- **Context:** the phase 2 fault drops treatment exposures uniformly at random. That causes a sample-ratio mismatch but no bias: the units that remain are a random subsample of the arm. The phase asks to show that the estimate is biased under SRM, which is why SRM blocks the scorecard. Real SRMs usually come from losses that depend on the user, such as a treatment whose exposure log is lost on short visits or a bot filter that treats arms differently.
+- **Options:** (a) report only the uniform case and claim bias anyway (false); (b) add a fault whose drop probability depends on the user's latent activity.
+- **Decision:** (b), as `faults.drop_mode = "light_users"` (`--drop-mode`). It sets `P(drop) ∝ 1/λ_i` for each treatment exposure, where λ_i is the user's activity propensity, scaled so the mean over treatment exposures is `drop_treatment_exposures` and capped at 1. The default `uniform` mode draws the same random numbers as before, so existing runs are unchanged.
+- **Consequence:** §5 reports both modes. Uniform loss gives SRM without bias; light-user loss gives SRM with bias. The analysis cannot tell which one it is facing, so any SRM has to block the scorecard. Dropped units average `E[λ·(1/λ)]/E[1/λ] = e^(−σ²) ≈ 0.44` of the mean activity. Removing a share `d` of the treatment arm therefore inflates the treatment mean by about `d · 0.56 / (1 − d)`.
+
+## D31. matplotlib as a dev-only dependency (phase 4)
+
+- **Context:** the phase asks for PNG charts made with matplotlib, which wasn't in the stack.
+- **Decision:** added `matplotlib` to the dev dependency group (resolved 3.11.2), with the user's approval. Only `validation/plots.py` imports it, using the Agg backend, so no display is needed.
+- **Consequence:** runtime dependencies are unchanged, and `make validate` needs `uv sync` with dev dependencies (the default).
+
+## D32. Finding: the mSPRT is valid but costs most of its power at the default τ (phase 4)
+
+- **Context:** validation §4 measured the always-valid p-value (D26) under 28 daily looks, 20k simulated users (≈9,900 per arm), 2,000 A/A runs and 1,000 runs with +5% on sessions and CTR (`docs/results/validation/peeking.json`).
+  - **Validity holds**, and with a wide margin. The false-positive rate is 0.004 (sessions), 0.000 (revenue) and 0.001 (CTR), against 0.17–0.29 for naive "stop at the first p < 0.05".
+  - **Power is low.** Sessions +5%: 0.17 with the default τ and 0.34 with τ = 5%, against 0.74 for the fixed-horizon test at day 28. CTR +5%: 0.32 / 0.52 against 0.84.
+- **Cause, measured on one run** (`validation.sim`, seed 4010000):
+  1. **Wrong scale for cumulative mean metrics.** τ = 2% × the pooled pre-period mean. That mean covers 14 days and includes zeros for units with no pre-period, so τ = 0.16 sessions. The day-28 control mean is 17.3, so 2% of it is 0.35, and the injected +5% is 0.86. D26 expected τ to be "about right at the end of a 14-day test". That holds for 14 days (2% of the day-14 mean is 0.18), but on a 28-day test τ targets effects half the stated MDE.
+  2. **The mixture test is conservative anyway.** For CTR, a ratio metric where the scale problem doesn't arise, τ matched to the true effect still gives 0.52 against 0.84. This is the documented price of always-valid inference (Johari et al. 2022, §5).
+- **Options:**
+  - (a) leave τ as is and document the cost;
+  - (b) scale τ to the planned horizon, e.g. `mde_rel × pre-mean × planned_days / pre_days` for mean metrics;
+  - (c) headline the fixed-horizon result at the planned end and use the mSPRT only as an early-stopping monitor.
+- **Decision:** (a) for now. Nothing failed: the acceptance criterion is false-positive control, and it is met. Changing τ changes production results, so it is left for the user to decide; it is listed under "Notes for later" in PROGRESS.md. No test was tuned.
+- **Consequence:** the scorecard (phase 6) should not present "not significant by mSPRT" as evidence of no effect. The planned-horizon fixed test is the better-powered decision rule, and the mSPRT stops early only for large effects. When the default-τ mSPRT did reject sessions, it did so on day 3.6 on average.

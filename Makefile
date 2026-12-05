@@ -198,6 +198,32 @@ analyze-report: bins ## make simulate + make analyze + comparison with ground tr
 	uv run python -m analysis.report --results $(FAST_RUN)/results --ground-truth $(FAST_RUN)/ground_truth.json --date $(DATE) | tee -a $(ANALYSIS_OUT)
 	@echo "wrote $(ANALYSIS_OUT)"
 
+# ---- phase 4: validation suite ----
+
+VAL_OUT      := docs/results/validation
+VAL_SCALE    ?= 1
+VAL_E2E_RUN  := data/runs/validation-e2e
+VAL_E2E_DATA := data/validation-e2e
+
+.PHONY: validate
+validate: ## Whole validation suite: simulated runs + Kafka end-to-end check -> docs/results/validation (needs `make up`)
+	@start=$$(date +%s); \
+	$(MAKE) --no-print-directory validate-sim && \
+	$(MAKE) --no-print-directory validate-kafka && \
+	uv run python -m validation summary --out $(VAL_OUT) && \
+	echo "make validate: $$(( $$(date +%s) - start )) s"
+
+.PHONY: validate-sim
+validate-sim: ## Validation §1-§5: thousands of simulated experiments in memory (no stack needed)
+	uv run python -m validation run --out $(VAL_OUT) --scale $(VAL_SCALE)
+
+.PHONY: validate-kafka
+validate-kafka: bins ## Validation §6: one experiment via Kafka -> sink -> Spark vs the fast path, same seed (needs `make up`)
+	CONFIG=validation/configs/e2e.toml RUN=$(VAL_E2E_RUN) DATA=$(VAL_E2E_DATA) GROUP=abp-sink-validation \
+		deploy/simulate-e2e.sh
+	uv run python -m validation e2e --run $(VAL_E2E_RUN) --data $(VAL_E2E_DATA) \
+		--config validation/configs/e2e.toml --out $(VAL_OUT)
+
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
 	DATABASE_URL=$(TEST_DATABASE_URL) go run ./assignment/cmd/assignment

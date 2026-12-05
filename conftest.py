@@ -1,3 +1,5 @@
+"""Shared pytest fixtures (analysis and validation tests)."""
+
 import pytest
 
 

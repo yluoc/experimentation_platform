@@ -1,0 +1,84 @@
+{
+  "effect": 0.02,
+  "sizes": {
+    "sessions": {
+      "control_mean": 8.535639438237785,
+      "exposed_share": 0.9817844625,
+      "from_cell_users": 80000,
+      "n_per_arm_raw": 73559.18851040822,
+      "n_per_arm_cuped": 41321.777608880046,
+      "ratio": 0.561748687630414
+    },
+    "revenue": {
+      "control_mean": 10.242402467318941,
+      "exposed_share": 0.9817844625,
+      "from_cell_users": 80000,
+      "n_per_arm_raw": 489650.57017438085,
+      "n_per_arm_cuped": 485127.89234332193,
+      "ratio": 0.9907634584609015
+    },
+    "ctr": {
+      "control_mean": 0.05001733541608973,
+      "exposed_share": 0.9817844625,
+      "from_cell_users": 80000,
+      "n_per_arm_raw": 63488.996535779406
+    }
+  },
+  "users_raw": 149848,
+  "users_cuped": 84177,
+  "power_raw_at_users_raw": {
+    "k": 797,
+    "n": 1000,
+    "rate": 0.797,
+    "lo": 0.7707116767418589,
+    "hi": 0.8215264236759839
+  },
+  "power_cuped_at_users_cuped": {
+    "k": 796,
+    "n": 1000,
+    "rate": 0.796,
+    "lo": 0.7696691682398447,
+    "hi": 0.8205749456359209
+  },
+  "power_raw_at_users_cuped": {
+    "k": 546,
+    "n": 1000,
+    "rate": 0.546,
+    "lo": 0.5145444918666211,
+    "hi": 0.577183950279601
+  },
+  "cells": [
+    {
+      "name": "n80_raw",
+      "users": 149848,
+      "runs": 1000,
+      "seeds": "3000000..3000999",
+      "days": 14,
+      "pre_days": 14,
+      "effect": 0.02,
+      "components": [
+        "sessions"
+      ],
+      "drop": 0.0,
+      "drop_mode": "uniform",
+      "all_days": false
+    },
+    {
+      "name": "n80_cuped",
+      "users": 84177,
+      "runs": 1000,
+      "seeds": "3010000..3010999",
+      "days": 14,
+      "pre_days": 14,
+      "effect": 0.02,
+      "components": [
+        "sessions"
+      ],
+      "drop": 0.0,
+      "drop_mode": "uniform",
+      "all_days": false
+    }
+  ],
+  "charts": [],
+  "seconds": 342.2
+}

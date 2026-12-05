@@ -93,6 +93,7 @@ def big(tmp_path_factory):
         (lambda d: d["experiments"][0]["variants"][0].update(control=False), "exactly one control"),
         (lambda d: d.update(start="2026-11-16T00:30:00Z"), "hour boundary"),
         (lambda d: d.update(faults={"late_rate": 1.5}), "late_rate"),
+        (lambda d: d.update(faults={"drop_mode": "heavy"}), "drop_mode"),
     ],
 )
 def test_config_validation(mutate, msg):
@@ -400,6 +401,8 @@ def test_cli_overrides(tmp_path):
             "300",
             "--drop-treatment-exposures",
             "0.02",
+            "--drop-mode",
+            "light_users",
             "--late-rate",
             "0.01",
         ]
@@ -407,6 +410,7 @@ def test_cli_overrides(tmp_path):
     gt = json.loads((out / "ground_truth.json").read_text())
     assert gt["seed"] == 9 and gt["users"] == 300
     assert gt["config"]["faults"]["drop_treatment_exposures"] == 0.02
+    assert gt["config"]["faults"]["drop_mode"] == "light_users"
     lines = (out / "events.tsv").read_text().splitlines()
     assert len(lines) == sum(d["events"] for d in gt["delivery"].values())
     assert all(line.split("\t")[0] in ("E", "M") for line in lines)

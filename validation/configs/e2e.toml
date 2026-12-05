@@ -1,0 +1,28 @@
+# Validation §6: one experiment through simulator -> Kafka -> sink -> Spark -> stats,
+# compared with the in-memory fast path on the same seed (python -m validation e2e).
+# All delivery faults are on, so dedupe, the late window and multi-variant
+# exclusion are exercised on both paths.
+seed = 20261205
+users = 30000
+start = "2026-11-16T00:00:00Z"
+days = 14
+pre_days = 14
+lateness_hours = 48
+
+[faults]
+duplicate_rate = 0.01
+late_rate = 0.01
+cross_variant_units = 0.005
+
+[[experiments]]
+key = "validation_e2e"
+layer = "main"
+primary_metric = "sessions"
+guardrails = ["latency_per_session"]
+variants = [
+  { key = "control", weight = 0.5, control = true },
+  { key = "treatment", weight = 0.5 },
+]
+[experiments.effects.treatment]
+sessions = 0.03
+clicks = 0.02

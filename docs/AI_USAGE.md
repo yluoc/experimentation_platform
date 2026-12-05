@@ -55,3 +55,18 @@ All phase 3 code was written by Claude Code. Statistical code was not trusted un
 | End to end | Simulator ground truth: all 48 CIs cover the true effects on the e2e config (`docs/results/phase3-analysis.txt`). An e2e test with injected duplicates, late events and cross-variant units checks |z| < 5, exclusion counts and the Postgres round trip (exact float equality after `COPY`). |
 | Numbers in docs | Produced only by `make analyze-report` and `make delta-bootstrap`; raw output in `docs/results/phase3-*.txt`. Spark runtimes are quoted from the CLI's own timing output. |
 
+
+## Phase 4: validation suite
+
+All phase 4 code was written by Claude Code. The suite is itself code that could be wrong in the direction of "everything passes", so the checks here target the suite, not only the statistics.
+
+| Artifact | How it was verified |
+|---|---|
+| Fast path (`validation/fastpath.py`) | It is a second implementation of the Spark job, so it was never trusted on its own. It must reproduce Spark's rows exactly on the same events: in `make test` on sink-written Parquet with every delivery fault, and in `make validate-kafka` on a run through Redpanda. Both passed on the first attempt (max relative difference 9e-15 in suffstats). Because the fast path only feeds the production stats code, a wrong aggregation would show up as a mismatch, not as a passing validation. |
+| Simulated runs (`validation/sim.py`) | They reuse the simulator's model functions and exact ground truth (validated in phase 2) instead of a new generator. A test checks that the truth is exactly the configured lift and that the last-day-only mode equals the full computation. |
+| Helpers (`validation/stats.py`) | Clopper–Pearson against `statsmodels proportion_confint(method="beta")` to 1e-9; sample size against `statsmodels NormalIndPower`; SRM power formula against a 4,000-draw Monte Carlo of binomial counts through the production `srm_test`. |
+| SRM bias claim | The first plan, which used the existing uniform drop fault, could not have shown bias: missing-at-random loss is unbiased. Rather than report a "bias" that was really noise, the AI added an outcome-dependent fault mode (D30), and the report shows both modes. |
+| Borderline A/A result | Sessions raw A/A FPR came out 0.0405 [0.0323, 0.0501]. The CI contains 0.05, but only just. Before accepting it, the SE calibration was checked directly: E[z²] = 0.985 ± 0.030 over the 2,000 runs (1 if calibrated), mean z = 0.04. The low tail rate came from the sample's z distribution being slightly light-tailed (excess kurtosis −0.20, SE ≈ 0.11), not from a mis-sized SE. Nothing was tuned. |
+| Numbers in docs | Produced only by `make validate`; raw per-run records in `docs/results/validation/runs_*.csv.gz` and summaries in `*.json`. `summary.md` is generated from the JSON, not typed. |
+| VALIDATION.md prose | Every hand-copied number was re-read from the JSON before finishing. That check caught one AI error: the "single test at day 28" column of the peeking table was first written from memory (0.049/0.047/0.052) and was wrong (actual 0.057/0.048/0.048). It was corrected. |
+| Bias and mSPRT findings | Neither was explained away. The revenue small-n bias was matched cell by cell to a computed second-order prediction (18/18 raw cells). The mSPRT power loss was traced to τ's scale with a measured τ vs day-28 effect (D32) and left for the user to decide, not tuned. |

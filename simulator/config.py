@@ -12,6 +12,7 @@ NUM_BUCKETS = 10_000
 
 # Unit-level sum metrics the simulator emits. Effects are configured on these.
 METRICS = ("sessions", "impressions", "clicks", "revenue", "latency_ms")
+DROP_MODES = ("uniform", "light_users")
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,11 @@ class Faults:
     """Fault injection for the validation suite (phase 4)."""
 
     drop_treatment_exposures: float = 0.0  # P(drop) for each non-control exposure
+    # How dropped exposures are chosen: "uniform" (missing at random) or
+    # "light_users" (P(drop) proportional to 1/propensity, scaled so the mean
+    # over treatment exposures is drop_treatment_exposures; capped at 1). The
+    # second mimics a treatment whose exposure log is lost on short visits.
+    drop_mode: str = "uniform"
     duplicate_rate: float = 0.0  # P(an event is delivered twice, same event_id)
     late_rate: float = 0.0  # P(an event arrives late: delay ~ U(0, 2 x lateness))
     cross_variant_units: float = 0.0  # share of exposed units also exposed to another variant
@@ -177,6 +183,8 @@ def validate(cfg: SimConfig) -> None:
     for name in ("drop_treatment_exposures", "duplicate_rate", "late_rate", "cross_variant_units"):
         if not 0 <= getattr(cfg.faults, name) <= 1:
             raise ConfigError(f"faults.{name} must be in [0, 1]")
+    if cfg.faults.drop_mode not in DROP_MODES:
+        raise ConfigError(f"faults.drop_mode must be one of {DROP_MODES}")
     keys = [e.key for e in cfg.experiments]
     if len(set(keys)) != len(keys):
         raise ConfigError("experiment keys must be unique")

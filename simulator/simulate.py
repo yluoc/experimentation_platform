@@ -118,9 +118,12 @@ def inject_faults(cfg: SimConfig, ids, u: Users, ex: Exposures, rng_x, rng_drop)
         )
     if f.drop_treatment_exposures > 0:
         control = np.array([x.control for x in ids])[ex.exp]
-        drop = (ex.variant != control) & (
-            rng_drop.random(len(ex.user)) < f.drop_treatment_exposures
-        )
+        treat = ex.variant != control
+        p = np.full(len(ex.user), f.drop_treatment_exposures)
+        if f.drop_mode == "light_users" and treat.any():
+            w = 1.0 / u.lam[ex.user]
+            p = np.minimum(f.drop_treatment_exposures * w / w[treat].mean(), 1.0)
+        drop = treat & (rng_drop.random(len(ex.user)) < p)
         for k in ex.exp[drop]:
             gt[ids[k].key]["dropped_exposures"] += 1
         keep = ~drop

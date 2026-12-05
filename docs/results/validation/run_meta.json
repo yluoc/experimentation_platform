@@ -1,0 +1,50 @@
+{
+  "command": "python -m validation run --out docs/results/validation --scale 1.0",
+  "scale": 1.0,
+  "seconds_total": 1342.8,
+  "seconds": {
+    "aa": 18.3,
+    "power": 381.1,
+    "n80": 342.2,
+    "peeking": 234.8,
+    "srm": 362.4
+  },
+  "plan": {
+    "scale": 1.0,
+    "aa_runs": 2000,
+    "aa_users": 10000,
+    "power_runs": 1000,
+    "power_users": [
+      5000,
+      20000,
+      80000
+    ],
+    "power_effects": [
+      0.01,
+      0.02,
+      0.05
+    ],
+    "n80_effect": 0.02,
+    "n80_runs": 1000,
+    "peek_runs": 2000,
+    "peek_power_runs": 1000,
+    "peek_users": 20000,
+    "peek_days": 28,
+    "peek_effect": 0.05,
+    "srm_runs": 300,
+    "srm_users": 200000,
+    "srm_days": 7,
+    "srm_levels": [
+      0.005,
+      0.01,
+      0.02
+    ],
+    "seeds": {
+      "aa": 1000000,
+      "power": 2000000,
+      "n80": 3000000,
+      "peek": 4000000,
+      "srm": 5000000
+    }
+  }
+}
