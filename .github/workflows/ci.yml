@@ -37,6 +37,13 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
 
+      # PySpark 3.5 needs JDK 17: the runner's default JDK (23+) removed
+      # Subject.getSubject, which Hadoop calls when the SparkContext starts.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - uses: azure/setup-helm@v4
 
       - name: Install Go tools
