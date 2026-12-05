@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime as dt
 import json
 import subprocess
 import sys
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from simulator import config as config_mod
 from simulator import gobin
-from simulator.simulate import registry, simulate, write_events
+from simulator.simulate import registry, simulate, slice_arrivals, write_events
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -52,6 +53,24 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--duplicate-rate", type=float)
     p.add_argument("--late-rate", type=float)
     p.add_argument("--cross-variant-units", type=float)
+    p.add_argument("--outage-start", help="lose every event arriving in [start, start + hours)")
+    p.add_argument("--outage-hours", type=float)
+    p.add_argument(
+        "--schema-drift-date", help="--mode parquet: add a legacy-schema exposures file that day"
+    )
+    p.add_argument(
+        "--arrived-before",
+        help="only output events that arrive before this time (ISO 8601); ground truth is "
+        "still for all events",
+    )
+    p.add_argument("--arrived-from", help="only output events that arrive at or after this time")
+    p.add_argument(
+        "--first-offset",
+        type=int,
+        default=0,
+        help="--mode parquet: first offset per partition (a second pass into the same tree "
+        "needs a higher one)",
+    )
     return p.parse_args(argv)
 
 
@@ -69,6 +88,9 @@ def apply_overrides(cfg: config_mod.SimConfig, a: argparse.Namespace) -> config_
             "duplicate_rate",
             "late_rate",
             "cross_variant_units",
+            "outage_start",
+            "outage_hours",
+            "schema_drift_date",
         )
         if getattr(a, name) is not None
     }
@@ -85,6 +107,7 @@ def emit(mode: str, res, args, data_dir: Path) -> dict:
         cmd += ["-brokers", args.brokers]
     else:
         cmd += ["-out", str(data_dir), "-lateness", f"{res.cfg.lateness_hours}h"]
+        cmd += ["-first-offset", str(args.first_offset)]
         if args.fsync:
             cmd += ["-fsync"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -92,9 +115,16 @@ def emit(mode: str, res, args, data_dir: Path) -> dict:
     write_events(res, proc.stdin)
     proc.stdin.close()
     out = proc.stdout.read()
+    proc.stdout.close()
     if proc.wait() != 0:
         raise SystemExit(f"emit failed (exit {proc.returncode})")
     return json.loads(out)
+
+
+def _us(s: str | None) -> int | None:
+    if not s:
+        return None
+    return int(config_mod._parse_time(s).timestamp()) * 1_000_000
 
 
 def main(argv=None) -> int:
@@ -111,6 +141,8 @@ def main(argv=None) -> int:
     (out / "ground_truth.json").write_text(json.dumps(gt, indent=2, sort_keys=True) + "\n")
     reg = registry(res.cfg, res.snapshot)
     (out / "experiments.json").write_text(json.dumps(reg, indent=2) + "\n")
+    if a.arrived_before or a.arrived_from:
+        res = slice_arrivals(res, _us(a.arrived_from), _us(a.arrived_before))
 
     t1 = time.monotonic()
     if a.mode == "tsv":
@@ -119,6 +151,11 @@ def main(argv=None) -> int:
         summary = {"mode": "tsv"}
     else:
         summary = emit(a.mode, res, a, data_dir)
+    if cfg.faults.schema_drift_date and a.mode == "parquet":
+        from simulator.drift import write_drift_file
+
+        drift_day = dt.date.fromisoformat(cfg.faults.schema_drift_date)
+        summary["schema_drift_file"] = str(write_drift_file(res, data_dir, drift_day))
     summary["simulate_seconds"] = round(t_sim, 3)
     summary["output_seconds"] = round(time.monotonic() - t1, 3)
     (out / "emit_summary.json").write_text(json.dumps(summary, indent=2) + "\n")

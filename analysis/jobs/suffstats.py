@@ -306,37 +306,79 @@ def to_rows(included: list, excluded: list) -> list[dict]:
     return rows
 
 
+def active_specs(specs: list[ExperimentSpec], run_date: dt.date) -> list[ExperimentSpec]:
+    """The experiments with at least one snapshot on or before ``run_date``."""
+    return [s for s in specs if s.as_of_dates(run_date)]
+
+
+def read_range(specs: list[ExperimentSpec], run_date: dt.date) -> tuple[dt.date, dt.date]:
+    """The ``date`` partitions a run for ``run_date`` reads (inclusive).
+
+    One day before the earliest pre-period (see :func:`read_events`) up to the
+    run date. Orchestration fingerprints exactly these partitions to decide
+    when a run's inputs changed.
+    """
+    lo = min(s.pre_start for s in specs).date() - dt.timedelta(days=1)
+    return lo, run_date
+
+
+def _counts(df: DataFrame) -> dict:
+    r = df.agg(F.count(F.lit(1)).alias("rows"), F.sum(F.col("_dup").cast("long")).alias("d"))
+    r = r.collect()[0]
+    return {"rows_read": r["rows"], "duplicates_removed": r["d"] or 0}
+
+
+# The stages below are what `compute` chains in memory. Orchestration runs
+# them as separate assets and stores each result as Parquet in between
+# (orchestration/assets.py); both paths produce the same rows.
+
+
+def stage_exposure_table(
+    spark: SparkSession, root: Path, specs: list[ExperimentSpec], run_date: dt.date
+) -> tuple[DataFrame, dict]:
+    """Step 1-2: deduped exposures -> exposure table, plus read counts."""
+    specs = active_specs(specs, run_date)
+    specs_df, variants_df = _specs_df(spark, specs, run_date)
+    lo, hi = read_range(specs, run_date)
+    exp_raw = dedupe(read_events(spark, root, "exposures", EXPOSURE_SCHEMA, lo, hi)).cache()
+    units = exposure_table(exp_raw.where(~F.col("_dup")), specs_df, variants_df)
+    summary = {"read_dates": [lo.isoformat(), hi.isoformat()], "exposures": _counts(exp_raw)}
+    return units, summary
+
+
+def stage_unit_metrics(
+    spark: SparkSession,
+    root: Path,
+    specs: list[ExperimentSpec],
+    run_date: dt.date,
+    units: DataFrame,
+) -> tuple[DataFrame, dict]:
+    """Step 3-4: per-unit cumulative metrics and covariates for every as-of day."""
+    specs = active_specs(specs, run_date)
+    specs_df, _ = _specs_df(spark, specs, run_date)
+    lo, hi = read_range(specs, run_date)
+    met_raw = dedupe(read_events(spark, root, "metrics", METRIC_SCHEMA, lo, hi)).cache()
+    snap = unit_snapshots(units, met_raw.where(~F.col("_dup")), specs_df)
+    return snap, {"metrics": _counts(met_raw)}
+
+
+def stage_suffstats(snap: DataFrame) -> list[dict]:
+    """Step 5: sufficient statistics rows from the unit snapshots."""
+    return to_rows(*aggregate(snap))
+
+
 def compute(
     spark: SparkSession, root: Path, specs: list[ExperimentSpec], run_date: dt.date
 ) -> SuffStats:
     """Sufficient statistics for every experiment and as-of day up to ``run_date``."""
-    specs = [s for s in specs if s.as_of_dates(run_date)]
+    specs = active_specs(specs, run_date)
     if not specs:
         return SuffStats([], {"experiments": 0})
-    specs_df, variants_df = _specs_df(spark, specs, run_date)
-    lo = min(s.pre_start for s in specs).date() - dt.timedelta(days=1)
-    hi = run_date
-
-    exp_raw = dedupe(read_events(spark, root, "exposures", EXPOSURE_SCHEMA, lo, hi)).cache()
-    met_raw = dedupe(read_events(spark, root, "metrics", METRIC_SCHEMA, lo, hi)).cache()
-    exposures = exp_raw.where(~F.col("_dup"))
-    metrics = met_raw.where(~F.col("_dup"))
-
-    units = exposure_table(exposures, specs_df, variants_df).cache()
-    snap = unit_snapshots(units, metrics, specs_df)
-    included, excluded = aggregate(snap)
-
-    def counts(df):
-        r = df.agg(F.count(F.lit(1)).alias("rows"), F.sum(F.col("_dup").cast("long")).alias("d"))
-        r = r.collect()[0]
-        return {"rows_read": r["rows"], "duplicates_removed": r["d"] or 0}
-
-    summary = {
-        "run_date": run_date.isoformat(),
-        "read_dates": [lo.isoformat(), hi.isoformat()],
-        "exposures": counts(exp_raw),
-        "metrics": counts(met_raw),
-    }
-    for df in (exp_raw, met_raw, units):
-        df.unpersist()
-    return SuffStats(to_rows(included, excluded), summary)
+    units, s_exp = stage_exposure_table(spark, root, specs, run_date)
+    units = units.cache()
+    snap, s_met = stage_unit_metrics(spark, root, specs, run_date, units)
+    rows = stage_suffstats(snap)
+    summary = {"run_date": run_date.isoformat(), **s_exp, **s_met}
+    units.unpersist()
+    spark.catalog.clearCache()
+    return SuffStats(rows, summary)

@@ -273,3 +273,45 @@ The simulator ([`simulator/`](../simulator/)) produces traffic with **known grou
 - **Assignment** uses the real Go evaluator through `sdk/go/cmd/assign` (D21).
 - **Faults** (all seeded): `--drop-treatment-exposures` (drop non-control exposures), `--duplicate-rate` (same `event_id` delivered twice, up to 60 s apart), `--late-rate` (ingest delay `U(0, 2 × lateness)`, so about half of them land in `late/`), `--cross-variant-units` (an extra exposure in another variant, later in the window).
 - **Output:** events go to `sink/cmd/emit` as tab-separated lines. It encodes the real Protobuf events and either produces them to Kafka with record timestamp = simulated arrival time, or writes Parquet directly through the sink's own `batch` package (D22). Both write identical schema and placement; `sink/cmd/pqcheck` verifies either tree against `ground_truth.json`.
+
+## 13. Orchestration (phase 5)
+
+A Dagster code location ([`orchestration/`](../orchestration/)) runs the analysis every day as partitioned assets.
+
+```
+raw_exposures ─► exposure_table ─► unit_metrics ─► suffstats ─► experiment_results ─► srm_checks
+raw_metrics ─────────────────────┘                                                └─► guardrail_checks
+```
+
+- **Partitions.** One partition is one UTC run date D. Partition D recomputes every daily snapshot of every experiment from its start to D (D27). Its outputs are in `<results_root>/date=D/`:
+  - `inputs.json`;
+  - one Parquet directory per stage: `exposure_table`, `unit_metrics`, `suffstats`, `results`;
+  - `summary.json`, `srm_checks.json` and `guardrail_checks.json`.
+- **Writes.** `experiment_results` also upserts into Postgres `results`, and `srm_checks` sets `trust_status`.
+- **Raw data.** `raw_exposures` and `raw_metrics` are observable source assets over the sink's tree, versioned per date.
+- **Running the job:**
+  - one Spark session per run (in-process executor; D33);
+  - at most one run at a time (`deploy/dagster.yaml`).
+- **Idempotency.** Each output is written to a temporary sibling and swapped in (D39). Day D's result depends only on raw files, never on another partition's output. Re-running a date therefore replaces its outputs with identical rows, in any order.
+- **Backfills and late data (D34).**
+  - **Why results go stale.** Results are cumulative: the run for D reads every `date=` partition from the earliest pre-period to D. An event that arrives late, within the sink's 48 h window, lands in an old partition d. That invalidates every run date D ≥ d, and nothing earlier.
+  - **Detecting it.** Each run records a fingerprint of its inputs: the registry plus every input file's path, size and mtime. A partition is stale when the fingerprint now differs.
+  - **The sensor.** `late_data_sensor` re-runs stale partitions once their files have settled for 5 minutes.
+  - **Backfills.** `make backfill START=… END=…` runs the range and every later materialized date (`--no-cascade` to opt out).
+- **Schedule.** `daily_analysis_schedule` runs at 02:00 UTC for the day that just closed.
+- **Data-quality checks (D36).** They run in the asset that first reads a topic.
+
+  | Check | Asset | Severity | Fault that triggers it |
+  |---|---|---|---|
+  | Freshness: newest hour ≤ 3 h before the end of D | exposure_table, unit_metrics | **blocking** | `--outage-start … --outage-hours` at the end of the window |
+  | Schema: required columns, no null/empty keys | exposure_table, unit_metrics | **blocking** | `--schema-drift-date` |
+  | Volume: ±50% of the trailing 7-day median | exposure_table, unit_metrics | warn | a whole-day `--outage-…` |
+  | Duplicates: ≤ 2% of rows repeat an `event_id` | exposure_table, unit_metrics | warn | `--duplicate-rate 0.05` |
+  | SRM (p < 0.001) → results untrusted | srm_checks | warn | `--drop-treatment-exposures` |
+  | Guardrail FAIL on the latest day | guardrail_checks | warn | a harmful latency effect |
+
+  - **A blocking failure** fails the step, and no downstream asset runs.
+  - **A warning** shows on the asset in the UI, and the run continues.
+- **Alerts.** Every failed check, and every failed run (`alert_on_run_failure`), is POSTed as JSON to `ABP_ALERT_WEBHOOK`. Locally that is the stub in `orchestration/webhook.py`, which appends to a file. A failed POST is logged and never fails the run.
+- **Metrics (D35).** Each materialization records its duration and row counts as Dagster metadata, which the UI plots per partition.
+- **Registry.** `ABP_REGISTRY` is either an `experiments.json` or `postgres`, built from `experiments` and `variants` (D38).

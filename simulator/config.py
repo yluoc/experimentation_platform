@@ -76,6 +76,20 @@ class Faults:
     duplicate_rate: float = 0.0  # P(an event is delivered twice, same event_id)
     late_rate: float = 0.0  # P(an event arrives late: delay ~ U(0, 2 x lateness))
     cross_variant_units: float = 0.0  # share of exposed units also exposed to another variant
+    # Pipeline outage (phase 5 data-quality checks): every event whose arrival
+    # time falls in [outage_start, outage_start + outage_hours) is lost.
+    outage_start: str | None = None  # ISO 8601 with offset, e.g. "2026-03-10T00:00:00Z"
+    outage_hours: float = 0.0
+    # Schema drift (phase 5): in --mode parquet, one extra exposures file in
+    # this date's partition written by a "legacy writer" whose unit column is
+    # named user_id instead of unit_id.
+    schema_drift_date: str | None = None  # YYYY-MM-DD
+
+    def outage_window_us(self) -> tuple[int, int] | None:
+        if not self.outage_start or self.outage_hours <= 0:
+            return None
+        start = int(_parse_time(self.outage_start).timestamp()) * 1_000_000
+        return start, start + int(self.outage_hours * 3600 * 1_000_000)
 
 
 @dataclass(frozen=True)
@@ -185,6 +199,20 @@ def validate(cfg: SimConfig) -> None:
             raise ConfigError(f"faults.{name} must be in [0, 1]")
     if cfg.faults.drop_mode not in DROP_MODES:
         raise ConfigError(f"faults.drop_mode must be one of {DROP_MODES}")
+    if cfg.faults.outage_hours < 0:
+        raise ConfigError("faults.outage_hours must be >= 0")
+    if cfg.faults.outage_hours > 0 and not cfg.faults.outage_start:
+        raise ConfigError("faults.outage_hours needs faults.outage_start")
+    if cfg.faults.outage_start:
+        try:
+            cfg.faults.outage_window_us()
+        except ValueError as e:
+            raise ConfigError(f"faults.outage_start: {e}") from e
+    if cfg.faults.schema_drift_date:
+        try:
+            dt.date.fromisoformat(cfg.faults.schema_drift_date)
+        except ValueError as e:
+            raise ConfigError(f"faults.schema_drift_date: {e}") from e
     keys = [e.key for e in cfg.experiments]
     if len(set(keys)) != len(keys):
         raise ConfigError("experiment keys must be unique")

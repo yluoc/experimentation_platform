@@ -70,3 +70,18 @@ All phase 4 code was written by Claude Code. The suite is itself code that could
 | Numbers in docs | Produced only by `make validate`; raw per-run records in `docs/results/validation/runs_*.csv.gz` and summaries in `*.json`. `summary.md` is generated from the JSON, not typed. |
 | VALIDATION.md prose | Every hand-copied number was re-read from the JSON before finishing. That check caught one AI error: the "single test at day 28" column of the peeking table was first written from memory (0.049/0.047/0.052) and was wrong (actual 0.057/0.048/0.048). It was corrected. |
 | Bias and mSPRT findings | Neither was explained away. The revenue small-n bias was matched cell by cell to a computed second-order prediction (18/18 raw cells). The mSPRT power loss was traced to τ's scale with a measured τ vs day-28 effect (D32) and left for the user to decide, not tuned. |
+
+## Phase 5: orchestration
+
+All phase 5 code was written by Claude Code. Dagster 1.13 is newer than what the AI knew reliably, so every API it relied on was first tried in a throwaway script: blocking asset checks, partitioned observable sources, `build_schedule_from_partitioned_job`, `resolve_job_def` and the instance config keys. The real code was written only after that.
+
+| Artifact | How it was verified |
+|---|---|
+| Stage split of the Spark job (`analysis/jobs/suffstats.py`) | The existing phase 3 and phase 4 tests were re-run unchanged after the refactor. The Spark job still equals the numpy fast path to 1e-12. |
+| Assets (`orchestration/assets.py`) | One partition is compared with the phase 3 CLI on the same data: identical keys, counts and `summary.json`, floats within 1e-9. Re-running a partition gives identical rows in all four Parquet outputs and identical JSON. Both are in `test_partition_equals_cli_and_rerun_is_identical`, and the 90k-user demo repeats the CLI comparison. |
+| Blocking vs warning | Tests assert the exact set of materialized assets and failed checks. A schema or freshness failure leaves only `exposure_table` materialized. A duplicates failure lets all six assets materialize with two `warn` checks. |
+| Data-quality checks (`orchestration/quality.py`) | One seeded simulated run per fault. Each fault must make exactly its own check fail and nothing else, and the clean run must pass all eight raw checks on four days. That rule caught a fault model bug: the first schema-drift file reused real event ids, so it also tripped the duplicates check. The legacy file now has its own ids. |
+| Late data and backfills | `test_late_events_backfill` delivers a run in two passes split by arrival time. It asserts the exact stale set, the sensor's run requests and the cascade. After the backfill, every output must equal a from-scratch run on the complete data. It passed on the first run. The demo repeats it at 90k users. |
+| SRM → untrusted | Against Postgres: every row the run wrote has a trust status, and `srm_flag` equals `trust_status = 'untrusted'` on every row. A clean run is all `trusted`. |
+| Outage fault | Same seed with and without the outage: the output must be exactly the full event stream minus the window, and the duplicate count must still match the data. The first version counted a duplicate pair as surviving when only one copy did; this was fixed before the test ran. |
+| Mistakes caught | `REPO` pointed one directory too high after the test helpers moved files. The migrations silently found no files, and the Postgres test failed with "relation results does not exist". An assertion on the number of migrations now guards against this. |

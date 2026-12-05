@@ -33,7 +33,7 @@ func TestParseLine(t *testing.T) {
 func TestToParquet(t *testing.T) {
 	root := t.TempDir()
 	s, err := toParquet(bufio.NewReader(strings.NewReader(sample)),
-		batch.Options{Root: root, Lateness: 48 * time.Hour, MaxSkew: time.Hour}, 6, 1000)
+		batch.Options{Root: root, Lateness: 48 * time.Hour, MaxSkew: time.Hour}, 6, 1000, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,5 +74,36 @@ func TestToParquet(t *testing.T) {
 	}
 	if exp != 1 || met != 1 || late != 1 {
 		t.Errorf("exposures=%d metrics=%d late=%d", exp, met, late)
+	}
+}
+
+func TestToParquetFirstOffset(t *testing.T) {
+	root := t.TempDir()
+	o := batch.Options{Root: root, Lateness: 48 * time.Hour, MaxSkew: time.Hour}
+	// Two passes into one tree: the second starts at a higher offset, so no
+	// file name repeats and no file is overwritten.
+	for _, first := range []int64{0, 1000} {
+		if _, err := toParquet(bufio.NewReader(strings.NewReader(sample)), o, 6, 1000, first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	offsets := map[int64]int{}
+	files := 0
+	err := filepath.WalkDir(filepath.Join(root, "exposures"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		files++
+		rows, err := batch.ReadFile[batch.ExposureRow](path)
+		for _, r := range rows {
+			offsets[r.KafkaOffset]++
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files != 2 || offsets[0] != 1 || offsets[1000] != 1 {
+		t.Fatalf("files=%d offsets=%v", files, offsets)
 	}
 }

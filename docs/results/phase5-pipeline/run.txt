@@ -1,0 +1,53 @@
+# Phase 5 pipeline demo, produced by: make pipeline-demo (deploy/pipeline-demo.sh)
+# date: 2026-12-05T05:18:21Z  commit: 14e7cc5-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# results also loaded into postgres://abp:abp@localhost:5432/abplatform
+
+$ python -m simulator --config simulator/configs/e2e.toml --mode parquet --out data/runs/pipeline --arrived-before 2026-11-27T02:00:00Z
+webhook stub: POST http://127.0.0.1:8765/ -> docs/results/phase5-pipeline/alerts.jsonl
+simulated 90000 users, seed 20261204: 178411 exposures, 3788964 metric events (1.9s); output parquet in 13.2s; ground truth: data/runs/pipeline/ground_truth.json
+
+$ python -m orchestration backfill --start 2026-11-16 --end 2026-11-26
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+backfill 2026-11-16..2026-11-26: 11 partition(s)
+backfill done in 216.8 s: 11/11 succeeded
+
+$ python -m simulator ... --arrived-from 2026-11-27T02:00:00Z --first-offset 1000000000   # the rest arrives
+simulated 90000 users, seed 20261204: 178411 exposures, 3788964 metric events (1.8s); output parquet in 3.0s; ground truth: data/runs/pipeline/ground_truth.json
+
+$ python -m orchestration stale
+2 stale partition(s)
+2026-11-25  recorded 28e36f346f27  now 0708d81ce4ea
+2026-11-26  recorded f6e6b88201b1  now 47c9503576b5
+
+$ python -m orchestration backfill --start 2026-11-25 --end 2026-11-25   # cascades to later days
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+backfill 2026-11-25..2026-11-25: 2 partition(s), incl. 1 later materialized one(s) (cumulative results)
+backfill done in 63.6 s: 2/2 succeeded
+
+$ python -m orchestration backfill --start 2026-11-27 --end 2026-11-29
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+backfill 2026-11-27..2026-11-29: 3 partition(s)
+backfill done in 95.1 s: 3/3 succeeded
+
+$ python -m orchestration stale
+0 stale partition(s)
+
+$ python -m orchestration.compare_cli --date 2026-11-29   # pipeline vs python -m analysis on the full data
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+  return fn(*args, **kwargs)
+/home/lyc5dshhh/experimentation_platform/.venv/lib/python3.12/site-packages/dagster/_core/decorator_utils.py:232: BetaWarning: Function `observable_source_asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+  return fn(*args, **kwargs)
+analysis 2026-11-29: 3 experiments, 686 suffstats rows, 686 results rows -> data/runs/pipeline/cli/date=2026-11-29 (spark 29.4s, stats 0.34s)
+suffstats.parquet: 686 rows (cli) vs 686 (pipeline); keys and integer columns identical; max relative float difference 9.5e-15 over 3430 values
+results.parquet: 686 rows (cli) vs 686 (pipeline); keys and integer columns identical; max relative float difference 5.4e-10 over 10262 values
+summary.json: differs only in ['spark_seconds', 'stats_seconds'] (timings)
+OK
+
+$ alerts received by the webhook stub (docs/results/phase5-pipeline/alerts.jsonl)
+ 16 x warn  guardrail failed
+
+pipeline demo: 443 s

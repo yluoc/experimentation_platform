@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from dataclasses import dataclass
@@ -149,14 +150,29 @@ def deliver(cfg: SimConfig, user, t, a, b, rng_ids, rng_dup, rng_late, rng_jit):
         rng_late.random(len(user)) < f.late_rate if f.late_rate > 0 else np.zeros(len(user), bool)
     )
     arrival = np.where(late, ts_us + rng_late.integers(0, 2 * lateness_us + 1, len(user)), arrival)
+    # Outage: events arriving inside the window are lost (after duplicates and
+    # delays, so a late copy can survive an outage its original fell into).
+    lost = np.zeros(len(user), bool)
+    window = f.outage_window_us()
+    if window is not None:
+        lost = (arrival >= window[0]) & (arrival < window[1])
+        keep = ~lost
+        user, ts_us, a, b, hi, lo, arrival, late = (
+            x[keep] for x in (user, ts_us, a, b, hi, lo, arrival, late)
+        )
+        # a pair is still a duplicate in the output only if both copies survived
+        dup_kept = int((keep[d] & keep[n:]).sum())
+    else:
+        dup_kept = len(d)
     order = np.argsort(arrival, kind="stable")
     table = EventTable(
         user[order], ts_us[order], arrival[order], hi[order], lo[order], a[order], b[order]
     )
     stats = {
         "events": int(len(user)),
-        "duplicates": int(len(d)),
+        "duplicates": dup_kept,
         "late_delayed": int(late.sum()),
+        "lost_in_outage": int(lost.sum()),
         # exactly the sink's rule: ingest - event > lateness  -> late/
         "late_beyond_window": int(((arrival - ts_us) > lateness_us).sum()),
     }
@@ -257,6 +273,25 @@ def ground_truth(cfg, ids, u, codes, factors, ex0, fault_gt, exp_stats, met_stat
             "the sink writes them under late/.",
         ],
     }
+
+
+def slice_arrivals(res: SimResult, lo_us: int | None, hi_us: int | None) -> SimResult:
+    """Only the events arriving in ``[lo_us, hi_us)`` (None = unbounded).
+
+    Used to deliver one run in two passes (phase 5 late-event test): the first
+    pass is what the sink had written by a time T, the second what arrived
+    after T. Ground truth stays that of the whole run.
+    """
+
+    def cut(t: EventTable) -> EventTable:
+        m = np.ones(len(t.user), bool)
+        if lo_us is not None:
+            m &= t.arrival_us >= lo_us
+        if hi_us is not None:
+            m &= t.arrival_us < hi_us
+        return EventTable(*(getattr(t, f.name)[m] for f in dataclasses.fields(t)))
+
+    return dataclasses.replace(res, exposures=cut(res.exposures), metrics=cut(res.metrics))
 
 
 def registry(cfg: SimConfig, snapshot: dict) -> dict:

@@ -94,6 +94,9 @@ def big(tmp_path_factory):
         (lambda d: d.update(start="2026-11-16T00:30:00Z"), "hour boundary"),
         (lambda d: d.update(faults={"late_rate": 1.5}), "late_rate"),
         (lambda d: d.update(faults={"drop_mode": "heavy"}), "drop_mode"),
+        (lambda d: d.update(faults={"outage_hours": 3.0}), "needs faults.outage_start"),
+        (lambda d: d.update(faults={"outage_start": "2026-11-20", "outage_hours": 1}), "timezone"),
+        (lambda d: d.update(faults={"schema_drift_date": "11/20/2026"}), "schema_drift_date"),
     ],
 )
 def test_config_validation(mutate, msg):
@@ -324,6 +327,31 @@ def test_faults_counts(tmp_path):
         assert abs(dropped / n - 0.1) < 5 * np.sqrt(0.09 / n)
 
 
+def test_outage_loses_events_arriving_in_window(tmp_path):
+    f = {"duplicate_rate": 0.05, "late_rate": 0.05}
+    full = simulate(from_dict(base_config(users=5000, faults=f)), tmp_path / "a")
+    start = "2026-11-20T06:00:00Z"
+    f_out = dict(f, outage_start=start, outage_hours=12.0)
+    cut = simulate(from_dict(base_config(users=5000, faults=f_out)), tmp_path / "b")
+    lo = int(dt.datetime.fromisoformat(start).timestamp()) * 1_000_000
+    hi = lo + 12 * 3600 * 1_000_000
+    for topic, a, b in (
+        ("exposures.v1", full.exposures, cut.exposures),
+        ("metrics.v1", full.metrics, cut.metrics),
+    ):
+        inside = (a.arrival_us >= lo) & (a.arrival_us < hi)
+        assert inside.sum() > 0
+        assert not ((b.arrival_us >= lo) & (b.arrival_us < hi)).any()
+        # Same seed: the output is exactly the full stream minus the window.
+        np.testing.assert_array_equal(b.arrival_us, a.arrival_us[~inside])
+        np.testing.assert_array_equal(b.id_lo, a.id_lo[~inside])
+        d = cut.ground_truth["delivery"][topic]
+        assert d["lost_in_outage"] == int(inside.sum())
+        assert d["events"] == len(b.user)
+        keys = event_keys(b)
+        assert len(keys) - len(set(keys.tolist())) == d["duplicates"]
+
+
 def test_cross_variant_units(tmp_path):
     res = simulate(
         from_dict(base_config(users=20_000, faults={"cross_variant_units": 0.01})), tmp_path
@@ -377,6 +405,39 @@ def test_cli_parquet_mode_matches_ground_truth(tmp_path):
     )
     assert check.returncode == 0, check.stdout + check.stderr
     assert json.loads(check.stdout)["ok"]
+
+
+def test_cli_two_pass_delivery_equals_one_pass(tmp_path):
+    """--arrived-before / --arrived-from split one run into two deliveries into one tree
+    (what the sink had written by T, then what arrived later): together they are exactly
+    the run, checked by pqcheck against the full ground truth."""
+    cfg_path = tmp_path / "c.toml"
+    cfg_path.write_text(
+        'seed = 4\nusers = 1500\nstart = "2026-11-16T00:00:00Z"\ndays = 5\npre_days = 3\n'
+        "[faults]\nduplicate_rate = 0.02\nlate_rate = 0.05\n"
+        '[[experiments]]\nkey = "x"\nlayer = "l"\n'
+        'variants = [{key = "control", weight = 0.5, control = true}, {key = "t", weight = 0.5}]\n'
+    )
+    out = tmp_path / "run"
+    base = ["--config", str(cfg_path), "--mode", "parquet", "--out", str(out)]
+    t = "2026-11-19T00:00:00Z"
+    assert cli.main([*base, "--arrived-before", t]) == 0
+    first = sorted(p.name for p in (out / "data").rglob("*.parquet"))
+    assert cli.main([*base, "--arrived-from", t, "--first-offset", "1000000000"]) == 0
+    both = sorted(p.name for p in (out / "data").rglob("*.parquet"))
+    assert set(first) < set(both)  # the second pass only adds files
+    check = subprocess.run(
+        [
+            str(gobin.binary("pqcheck")),
+            "-data",
+            str(out / "data"),
+            "-ground-truth",
+            str(out / "ground_truth.json"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert check.returncode == 0, check.stdout + check.stderr
 
 
 def test_cli_overrides(tmp_path):

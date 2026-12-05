@@ -331,9 +331,88 @@ uv run python -m validation run --out /tmp/v --scale 0.05
 - **SRM detection at ~95k units per arm** catches a 1% loss only 15% of the time. That's inherent to a χ² test at α = 0.001, not a bug.
 - **Size and runtime:** the per-run CSVs are 9.4 MB gzipped in `docs/results/validation/`. `make validate` takes ~25 min.
 
+## Phase 5: orchestration (done)
+
+### What's done
+- **`orchestration/`** (Dagster 1.13; DESIGN.md §13):
+  - Assets with daily UTC partitions:
+    - `raw_exposures` and `raw_metrics` are observable source assets;
+    - `exposure_table → unit_metrics → suffstats → experiment_results` each persist Parquet under `<results_root>/date=D/`;
+    - `srm_checks` and `guardrail_checks` are downstream assets.
+  - The stages are the same functions the phase 3 CLI chains in memory (`analysis/jobs/suffstats.py`; D33).
+  - Every output is written to a temporary path and swapped in (D39).
+  - `experiment_results` upserts Postgres `results`; `srm_checks` sets `trust_status`.
+- **Data-quality checks** (D36), run in the asset that first reads each topic:
+  - blocking: freshness, schema;
+  - warning: volume, duplicates, SRM (marks results untrusted), guardrails.
+- **Late data and backfills** (D34):
+  - Each run records a fingerprint of its inputs.
+  - `late_data_sensor` re-runs every partition whose inputs changed. Results are cumulative, so that is every materialized date at or after the date the late data landed in.
+  - `make backfill START END` runs the range plus every later materialized date.
+- **Schedule:** daily at 02:00 UTC for the day that just closed.
+- **Alerts:** every failed check and every failed run (`alert_on_run_failure`) is POSTed to a webhook stub (`python -m orchestration.webhook`, which appends JSON lines to a file).
+- **Metrics:** duration and row counts as Dagster metadata (D35).
+- **Registry:** from `experiments.json` or `ABP_REGISTRY=postgres` (D38).
+- **Migration 0003:** `results.trust_status`, `results.untrusted_reasons`, `experiments.guardrails`.
+- **Simulator** (D37):
+  - new faults: `--outage-start/--outage-hours` and `--schema-drift-date`;
+  - two-pass delivery: `--arrived-before/--arrived-from`, with `emit -first-offset`.
+- **Dependencies:** `dagster` and `dagster-webserver`, which are in the stack.
+
+### How to run
+```bash
+make up
+make pipeline-demo      # 14-day simulated run (90k users) through Dagster, with late data (~8 min)
+make webhook &          # alert stub on :8765 -> data/alerts.jsonl
+make dagster            # UI on :3000 over data/runs/pipeline; schedule and sensors start enabled
+make backfill START=2026-11-25 END=2026-11-25   # re-runs 11-25 and every later materialized day
+uv run python -m orchestration stale            # partitions whose inputs changed
+```
+`pipeline-demo` refuses to start if `data/runs/pipeline` exists; delete that directory first, since it is regenerated.
+
+### Measured (`make pipeline-demo` → `docs/results/phase5-pipeline/`)
+- **Runs.** 14 partitions materialized end to end, plus 2 re-runs after the late data: 16 runs, 443 s total including simulation.
+  - 16–40 s per partition (`backfill-*.json`); 216.8 s for days 1–11.
+  - Every raw-data check passed on every partition.
+  - The only failed check is the guardrail on `home_feed/large`, which the config makes 15 ms slower per session on purpose: 16 warnings in `alerts.jsonl`.
+- **Late data.**
+  - Delivery is split at 2026-11-27 02:00. After the rest arrives, exactly 11-25 and 11-26 are stale; 11-24's late events are past the 48 h window.
+  - A backfill of 11-25 cascades to 11-26 (63.6 s). Afterwards nothing is stale.
+- **Pipeline vs CLI on day 14.**
+  - Identical keys, counts and `summary.json`.
+  - Max relative difference 9.5e-15 in suffstats and 5.4e-10 in results, from summation order (D33).
+- **Re-runs.** Re-running a partition is row-identical in every output (tested). The Parquet bytes differ, because Spark varies part-file names and row order.
+- **UI.** `make dagster` serves all 8 assets, with 14 partitions of `experiment_results` materialized and 0 failed (checked over the UI's GraphQL API).
+
+### Tests (all pass; `make test`, plus Postgres in `make test-integration`)
+- `orchestration/tests/test_quality.py`:
+  - one seeded run per fault (tail outage, lost day, schema drift, 5% duplicates);
+  - each fault fails exactly its own check, on both topics where it applies;
+  - the clean run passes all 8 raw checks on 4 days.
+- `orchestration/tests/test_pipeline.py`:
+  - **CLI and idempotency:** one partition equals the CLI, and a re-run is row-identical.
+  - **Blocking:** schema drift and a tail outage leave only `exposure_table` materialized, with an `error` alert. Duplicates warn and all 6 assets materialize.
+  - **SRM:** results are marked untrusted, in Parquet and in Postgres, where `srm_flag` equals `untrusted` on every row; a clean run is all trusted.
+  - **Late-event backfill:** exact stale set, sensor run requests, cascade, and outputs equal to a from-scratch run on complete data.
+  - **Schedule:** 02:00 runs yesterday.
+  - **Asset graph:** lineage and partitions are pinned.
+- `orchestration/tests/test_units.py`:
+  - fingerprints change only for run dates that read a new file, and registry changes invalidate every date;
+  - stale detection and settle; cascade;
+  - output swap and crash leftovers;
+  - webhook stub and alert failure handling;
+  - registry from Postgres.
+- Simulator: outage (exact stream minus the window, duplicate counts), two-pass delivery checked by `pqcheck`, config validation. `emit -first-offset`.
+
+### Known issues / left
+- A late event re-runs every later materialized partition: up to 14 Spark runs for a 14-day experiment. Postgres would be correct after re-running only the latest date (D34).
+- `trust_status` is NULL between `experiment_results` and `srm_checks`, and when a blocking check stopped the run. The dashboard should read NULL as "checks pending".
+- The admin API cannot set `experiments.guardrails` yet; it defaults to `{latency_per_session}`.
+- `observable_source_asset` is beta in Dagster 1.13 (warning only).
+
 ## Notes for later
 - **Phase 6:** the scorecard should headline the fixed-horizon result at the planned end and treat the mSPRT as an early-stopping monitor, and show an SRM flag as blocking: VALIDATION.md §5 shows a +1.2 pp false win under a 2% outcome-dependent exposure loss (D32).
-- **Phase 5:** the analysis is one call per date (`python -m analysis ... --date D`), idempotent, and reads the registry from `experiments.json`. Dagster needs to build that registry from Postgres (`experiments`, `variants` split widths / 10000, `started_at`/`stopped_at`, `primary_metric`; guardrails need a home in the schema).
-- **Phase 5:** the sink's watermark for "hour H is complete" isn't implemented. Freshness can use `abp_sink_consumer_lag` plus the newest `ingest_ts` per hour.
+- **Phase 6:** the admin API should accept `guardrails` (column added in migration 0003). The results API should treat `trust_status` NULL as "checks pending" and `untrusted` as the SRM banner.
+- **Phase 7:** `make demo` can reuse `make pipeline-demo`, or `ABP_REGISTRY=postgres` once experiments are created through the admin API. Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
 - **Phase 6:** Node.js isn't installed on this machine. The results API can reuse the `store` error-mapping pattern in `assignment/admin`. It reads the `results` table: control rows have null effect columns; `decision_basis` says whether to headline the CUPED or the raw columns; `srm_flag` drives the untrusted banner.
 - **Phase 7:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10). Dockerfile for `cmd/assignment`.

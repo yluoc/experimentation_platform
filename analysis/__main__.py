@@ -57,7 +57,7 @@ def run(a) -> dict:
         spark_seconds=round(t_spark, 2),
         stats_seconds=round(t_stats, 3),
         experiments={
-            s.key: _exp_summary(s, results, a.date) for s in specs if s.as_of_dates(a.date)
+            s.key: experiment_summary(s, results, a.date) for s in specs if s.as_of_dates(a.date)
         },
     )
     d = store.write_run(spark, a.out, a.date, ss.rows, results, summary)
@@ -74,7 +74,7 @@ def run(a) -> dict:
     return summary
 
 
-def _exp_summary(s, results, date) -> dict:
+def experiment_summary(s, results, date) -> dict:
     last = max(
         (r["as_of_date"] for r in results if r["experiment_id"] == s.experiment_id), default=None
     )

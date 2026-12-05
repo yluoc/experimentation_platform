@@ -224,6 +224,43 @@ validate-kafka: bins ## Validation §6: one experiment via Kafka -> sink -> Spar
 	uv run python -m validation e2e --run $(VAL_E2E_RUN) --data $(VAL_E2E_DATA) \
 		--config validation/configs/e2e.toml --out $(VAL_OUT)
 
+# ---- phase 5: orchestration (Dagster) ----
+
+DAGSTER_DIR := $(abspath data/dagster)
+PIPE_RUN    ?= data/runs/pipeline
+PIPE_DB     ?= $(TEST_DATABASE_URL)
+PIPE_ENV     = DAGSTER_HOME=$(DAGSTER_DIR) ABP_DATA_ROOT=$(PIPE_RUN)/data \
+	ABP_REGISTRY=$(PIPE_RUN)/experiments.json ABP_RESULTS_ROOT=$(PIPE_RUN)/pipeline \
+	ABP_DATABASE_URL=$(PIPE_DB) ABP_ALERT_WEBHOOK=http://127.0.0.1:8765/
+PIPE_OUT    := docs/results/phase5-pipeline
+
+.PHONY: dagster-home
+dagster-home:
+	@mkdir -p $(DAGSTER_DIR) && cp deploy/dagster.yaml $(DAGSTER_DIR)/dagster.yaml
+
+.PHONY: dagster
+dagster: dagster-home migrate ## Dagster UI on :3000 over PIPE_RUN (default data/runs/pipeline; needs `make up`)
+	$(PIPE_ENV) uv run dagster dev -m orchestration.definitions -p 3000
+
+.PHONY: webhook
+webhook: ## Alert webhook stub on :8765, appending alerts to data/alerts.jsonl
+	uv run python -m orchestration.webhook --port 8765 --out data/alerts.jsonl
+
+.PHONY: backfill
+backfill: dagster-home migrate ## Run the daily job for START..END plus every later materialized day (needs `make up`)
+	@test -n "$(START)" -a -n "$(END)" || { echo "usage: make backfill START=YYYY-MM-DD END=YYYY-MM-DD"; exit 1; }
+	$(PIPE_ENV) uv run python -m orchestration backfill --start $(START) --end $(END)
+
+.PHONY: pipeline-demo
+pipeline-demo: bins dagster-home migrate ## 14-day simulated run through Dagster, with late data -> docs/results/phase5-pipeline/ (needs `make up`)
+	@mkdir -p $(PIPE_OUT)
+	@{ echo "# Phase 5 pipeline demo, produced by: make pipeline-demo (deploy/pipeline-demo.sh)"; \
+	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
+	   echo "# cpu: $$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')  logical cpus: $$(nproc)"; \
+	   echo "# results also loaded into $(PIPE_DB)"; \
+	 } > $(PIPE_OUT)/run.txt
+	set -o pipefail; $(PIPE_ENV) RUN=$(PIPE_RUN) OUT=$(PIPE_OUT) deploy/pipeline-demo.sh 2>&1 | tee -a $(PIPE_OUT)/run.txt
+
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
 	DATABASE_URL=$(TEST_DATABASE_URL) go run ./assignment/cmd/assignment

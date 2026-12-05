@@ -275,3 +275,103 @@ Each entry: context → options → decision → consequence. Newest last.
   - (c) headline the fixed-horizon result at the planned end and use the mSPRT only as an early-stopping monitor.
 - **Decision:** (a) for now. Nothing failed: the acceptance criterion is false-positive control, and it is met. Changing τ changes production results, so it is left for the user to decide; it is listed under "Notes for later" in PROGRESS.md. No test was tuned.
 - **Consequence:** the scorecard (phase 6) should not present "not significant by mSPRT" as evidence of no effect. The planned-horizon fixed test is the better-powered decision rule, and the mSPRT stops early only for large effects. When the default-τ mSPRT did reject sessions, it did so on day 3.6 on average.
+
+## D33. Dagster assets mirror the analysis stages, with Parquet in between (phase 5)
+
+- **Context:** the brief asks for `exposure_table → unit_metrics → suffstats → experiment_results` as daily-partitioned assets. Phase 3 ran those stages as one in-memory Spark plan (`python -m analysis --date D`), recomputing every daily snapshot from each experiment's start (D27).
+- **Options:**
+  - (a) one asset that calls the phase 3 CLI;
+  - (b) one asset per stage, each persisting its output;
+  - (c) incremental assets that add day D to day D−1's state.
+- **Decision:** (b).
+  - `analysis/jobs/suffstats.py` exposes the stages (`stage_exposure_table`, `stage_unit_metrics`, `stage_suffstats`). `compute()` chains them in memory for the CLI, and the assets write each result to `<results_root>/date=D/<asset>.parquet`, so both paths run the same code.
+  - Each partition still recomputes from the start, as in D27, rather than (c). Day D's result then depends only on raw files, never on the previous partition's output. That makes re-runs, out-of-order backfills and partial failures safe.
+  - The job uses the in-process executor: one Spark session (a JVM) is reused by every step of a run.
+- **Consequence:**
+  - **Re-running a partition is row-identical.** All four Parquet outputs and every JSON file are equal across runs, checked in `test_partition_equals_cli_and_rerun_is_identical`. The Parquet bytes are not identical: Spark's part-file names and row order within a file vary.
+  - **Pipeline vs CLI:** identical keys, counts and `summary.json` (timings aside). Floats differ by at most about 1e-14 relative in sums and 5e-10 in p-values, because reading a stage back from Parquet changes Spark's summation order.
+  - **Cost:** the stored `unit_metrics` is one row per unit and day (13 MB for day 14 of the 90k-user run). Measured runtime per partition: `docs/results/phase5-pipeline/`.
+
+## D34. Late data: input fingerprints decide which partitions are stale (phase 5)
+
+- **Context:** the sink places an event that arrives up to 48 h late in its event-time partition. Results are cumulative: the run for D reads every `date=` partition from the earliest pre-period to D. A late event in partition d therefore invalidates the results of every run date D ≥ d whose read range covers d.
+- **Options:**
+  - (a) re-run a fixed window, e.g. the last 3 days, every day;
+  - (b) Dagster's own staleness over a cross-partition dependency mapping;
+  - (c) record what each run read and compare.
+- **Decision:** (c).
+  - **Fingerprint.** Before reading, `exposure_table` writes `date=D/inputs.json`: a SHA-256 over the registry digest and `(path, size, mtime)` of every visible `*.parquet` file in the run's read range. The sink never rewrites a file, so new data always changes the fingerprint.
+  - **Stale partitions.** A partition is stale when its recorded fingerprint differs from the current one. This gives exactly the cumulative rule: a late file in d makes all materialized D ≥ d stale and nothing earlier. A registry change makes everything stale.
+  - **The sensor.** `late_data_sensor` requests one run per stale partition. The run key includes the new fingerprint, so a tick that sees the same state does not ask twice. It waits until the newest input file is `settle_seconds` old (default 300), so a burst of late files triggers one re-run.
+  - **Backfills.** `make backfill START END` runs START..END and every materialized partition after END; `--no-cascade` turns that off.
+  - Rejected: (a) misses events that arrive late but within the 48 h window, and re-runs days that didn't change. (b) needs a partition mapping from each date to all earlier dates, which Dagster can't express for an unbounded range.
+- **Consequence:**
+  - The test `test_late_events_backfill` delivers a run in two passes, split by arrival time:
+    - Only days 2 and 3 become stale: day 1's late events are past the 48 h window and go to `late/`.
+    - The sensor requests exactly those two days, and a backfill from day 2 cascades to day 3.
+    - Afterwards every output equals a from-scratch run on the complete data, and day 1 is untouched.
+  - A late event costs a re-run of every later materialized day: up to 14 Spark runs for a 14-day experiment, versus 2–3 for the "last 3 days" rule. That is acceptable at the current scale.
+  - Postgres alone would be correct after re-running just the latest day, because it upserts every as-of day. The per-date Parquet history needs the cascade.
+
+## D35. Pipeline metrics as Dagster metadata, not a Prometheus pushgateway (phase 5)
+
+- **Context:** the brief asks for job duration and row counts in Prometheus (pushgateway) or in Dagster's own metadata.
+- **Decision:** Dagster metadata.
+  - Every materialization records `seconds` and its row counts: units, unit-day rows, rows read, duplicates removed, suffstats/results rows, Postgres rows. Each also records the input file count and bytes.
+  - The Dagster UI plots numeric metadata per partition and keeps the history in its run storage. Check results carry their measurements as metadata too, such as lag hours, volume change and duplicate rate.
+- **Consequence:**
+  - No pushgateway container and no client code. Nothing scrapes these numbers, so they can't drive a Prometheus alert, which is why alerts go to the webhook instead.
+  - If the platform later runs Prometheus for the Go services (it already exposes `abp_sink_*`), pushing the same numbers from a run-success sensor is a small addition.
+
+## D36. Which data-quality checks block, and how each is defined (phase 5)
+
+- **Context:** the pipeline needs freshness, volume, schema, duplicate and SRM checks, and has to decide which ones stop downstream assets.
+- **Decision:**
+  - Checks run inside the asset that first reads a topic, after it wrote its output: `exposure_table` checks exposures, `unit_metrics` checks metrics. Blocking checks use Dagster's `blocking=True`: the step fails and nothing downstream runs. The other checks are `WARN` severity. Every failure also POSTs an alert.
+  - **Freshness (blocking).** The newest `hour=` partition of the topic must end at most 3 h before the end of day D.
+    - Why blocking: without it the day is incomplete, and its results would be wrong without anyone noticing.
+    - The reference is the end of D, not the wall clock. The check means the same for the 02:00 run and for a backfill of an old day.
+  - **Schema (blocking).** The day is read with the analysis schema, exactly as the analysis reads it. Every key column must be non-null and non-empty. A file that lacks a column reads as nulls in it; the check names such files and their missing columns.
+    - Why blocking: null `unit_id`s would become one fake unit per experiment.
+  - **Volume (warn).** Rows must be within ±50% of the trailing 7-day median, and the check is skipped while fewer than 7 earlier days have data.
+    - Why warn: real traffic varies with launches and holidays, and a drop also shows up in SRM and freshness.
+    - Why 50%: exposures are first exposures only, so they decay as the user pool saturates. In the 90k-user run, day 8 is −42% against its median, which a 30% bound would flag on every clean run.
+  - **Duplicates (warn).** At most 2% of rows may repeat an `event_id`.
+    - Why warn: the analysis dedupes, so results stay correct, but a higher rate points at a producer bug. The default simulator config has 1%.
+  - **SRM (warn, marks results untrusted).** The results are computed; `srm_checks` sets `results.trust_status = 'untrusted'` with reason `srm` for every (experiment, as-of day) whose SRM test flagged. Blocking would hide the evidence the dashboard needs for the banner.
+  - **Guardrails (warn).** The check fails if any guardrail FAILs on an experiment's latest day.
+- **Fault flags:** each check can be triggered from the simulator (D37), and the tests prove it.
+- **Consequence:** a blocked day keeps its previous outputs, if any. When the missing data arrives, the fingerprint changes and the late-data sensor re-runs it (D34).
+
+## D37. Simulator faults for the pipeline checks, and two-pass delivery (phase 5)
+
+- **Context:** the acceptance criteria require every data-quality check to be triggerable by a simulator fault flag.
+- **Decision:** three new faults and one output option.
+  - `--outage-start/--outage-hours`: events arriving in the window are lost. This covers duplicates and late copies; a copy that arrives after the window survives. A tail outage triggers freshness; a whole lost day triggers volume.
+  - `--schema-drift-date` (`--mode parquet`): adds one exposures file from a "legacy writer" whose unit column is named `user_id`, written with Spark into that day's partition. The sink can't produce such a file because it validates every record (dead-letter), so the fault models a second writer.
+  - Duplicates and SRM use the existing `--duplicate-rate` and `--drop-treatment-exposures`.
+  - `--arrived-before/--arrived-from` with `emit -first-offset` deliver one run in two passes, as Kafka would with later offsets. Ground truth stays that of the whole run; `pqcheck` verifies the union of the two passes.
+- **Consequence:** `test_quality.py` builds one seeded run per fault. Each fault makes exactly its own check fail, on both topics where it applies, and nothing else; the clean run passes every check on every tested day.
+
+## D38. Trust status in the results table; the registry can come from Postgres (phase 5)
+
+- **Context:** a failing SRM check must mark the results untrusted in the results table. Phase 3's notes said the registry should eventually come from Postgres.
+- **Decision:**
+  - Migration `0003_orchestration.sql` adds `results.trust_status` and `untrusted_reasons`. `trust_status` is `'trusted'`, `'untrusted'`, or NULL for not checked yet: `experiment_results` rewrites rows and `srm_checks` then sets the status.
+  - The migration also adds `experiments.guardrails` (default `{latency_per_session}`).
+  - `ABP_REGISTRY=postgres` builds the registry from `experiments` and `variants`. Draft experiments are excluded, and weight = split width / 10000.
+- **Consequence:**
+  - Between the two assets, or when a blocking check stopped the run, a row's trust is NULL. The dashboard should show "checks pending", not "trusted".
+  - The admin API does not set `guardrails` yet (phase 6/7).
+  - The simulated runs keep using `experiments.json`: their experiments are not in the config store.
+
+## D39. Atomic-enough output swaps (phase 5)
+
+- **Context:** each partition must overwrite its own output, writing to a temporary path and then swapping it in.
+- **Decision:**
+  - Every output is written to a hidden sibling (`.<name>.tmp-<id>`) and then renamed into place. Files use one atomic `rename`.
+  - A Spark output is a directory, and a directory can't be renamed over a non-empty one. So the old one is renamed aside first, the new one renamed in, and the old one deleted.
+  - Leftovers of a crashed run are deleted the next time that output is written.
+- **Consequence:**
+  - A reader never sees a half-written output. For an instant between the two renames it may see none; readers are the next asset in the same run and the results API (which reads Postgres), so that window doesn't matter here.
+  - Two runs must not write the same partition at once. `deploy/dagster.yaml` limits the instance to one concurrent run, which also keeps local Spark memory bounded.

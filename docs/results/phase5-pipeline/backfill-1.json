@@ -1,0 +1,335 @@
+{
+  "seconds": 216.8,
+  "partitions": [
+    {
+      "partition": "2026-11-16",
+      "success": true,
+      "seconds": 26.8,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "c54e93f7-56cd-4eef-9006-7051b3a5fe1e"
+    },
+    {
+      "partition": "2026-11-17",
+      "success": true,
+      "seconds": 16.0,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "3bec79a7-3270-4010-b737-329d3f405a81"
+    },
+    {
+      "partition": "2026-11-18",
+      "success": true,
+      "seconds": 17.6,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "a3b99bd0-b675-47cc-b85d-c947fb76df78"
+    },
+    {
+      "partition": "2026-11-19",
+      "success": true,
+      "seconds": 15.7,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "31aa799e-7c38-4f47-9e8c-cda8c0b05e8a"
+    },
+    {
+      "partition": "2026-11-20",
+      "success": true,
+      "seconds": 17.6,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "9f0424a2-cb82-4ccd-8aaa-8219cbf4c0e4"
+    },
+    {
+      "partition": "2026-11-21",
+      "success": true,
+      "seconds": 16.9,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "5a59da9d-ab2e-4d15-968e-6ce9601a1bb2"
+    },
+    {
+      "partition": "2026-11-22",
+      "success": true,
+      "seconds": 18.0,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "0f27e750-a142-49de-8138-b73b9d1addea"
+    },
+    {
+      "partition": "2026-11-23",
+      "success": true,
+      "seconds": 19.6,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "a3d562d7-f66d-4e13-a435-237cc239405c"
+    },
+    {
+      "partition": "2026-11-24",
+      "success": true,
+      "seconds": 21.3,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "b6f26a1c-8c5a-4274-ab42-34e966b40070"
+    },
+    {
+      "partition": "2026-11-25",
+      "success": true,
+      "seconds": 23.2,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "c38c8311-8d9e-4d65-a916-7c39722c9dc0"
+    },
+    {
+      "partition": "2026-11-26",
+      "success": true,
+      "seconds": 22.6,
+      "materialized": [
+        "experiment_results",
+        "exposure_table",
+        "guardrail_checks",
+        "srm_checks",
+        "suffstats",
+        "unit_metrics"
+      ],
+      "failed_checks": {
+        "guardrail_checks.guardrails": "warn"
+      },
+      "checks": 10,
+      "check_names": [
+        "exposure_table.duplicates",
+        "exposure_table.freshness",
+        "exposure_table.schema",
+        "exposure_table.volume",
+        "guardrail_checks.guardrails",
+        "srm_checks.srm",
+        "unit_metrics.duplicates",
+        "unit_metrics.freshness",
+        "unit_metrics.schema",
+        "unit_metrics.volume"
+      ],
+      "run_id": "bc3ac0fd-3e61-4f04-9156-ff291b47a431"
+    }
+  ]
+}

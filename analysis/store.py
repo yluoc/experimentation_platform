@@ -7,7 +7,9 @@ Layout under the results root, per run date D::
     date=D/summary.json         counts (rows read, duplicates, exclusions)
 
 Both Parquet outputs are Spark directories, overwritten as a whole, so
-re-running a date is idempotent.
+re-running a date is idempotent. Every output is first written next to its
+final path and then swapped in (:func:`swap_into_place`), so a crashed run
+never leaves a half-written directory under the final name.
 
 Postgres is loaded with ``psql`` (already used by deploy/migrate.sh; no new
 driver dependency): one transaction that ``COPY``s the rows into a temporary
@@ -19,8 +21,10 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 
 from pyspark.sql import SparkSession
@@ -43,9 +47,49 @@ def run_dir(root: Path, date) -> Path:
     return Path(root) / f"date={date.isoformat()}"
 
 
+def temp_path(final: Path) -> Path:
+    """A sibling of ``final`` that no reader looks at (hidden, unique)."""
+    return final.with_name(f".{final.name}.tmp-{uuid.uuid4().hex[:12]}")
+
+
+def swap_into_place(tmp: Path, final: Path) -> None:
+    """Replace ``final`` (file or directory) with ``tmp``.
+
+    A file is replaced atomically (``rename``). A directory cannot be renamed
+    over a non-empty one, so the old one is first renamed aside: readers can
+    see no ``final`` for the instant between the two renames, but never a
+    partial one. Leftover ``.tmp-``/``.old-`` siblings of crashed runs are
+    removed on the next write.
+    """
+    final = Path(final)
+    for stale in final.parent.glob(f".{final.name}.*-*"):
+        if stale != tmp:
+            shutil.rmtree(stale, ignore_errors=True) if stale.is_dir() else stale.unlink(True)
+    if tmp.is_dir() and final.exists():
+        old = final.with_name(f".{final.name}.old-{uuid.uuid4().hex[:12]}")
+        os.rename(final, old)
+        os.rename(tmp, final)
+        shutil.rmtree(old, ignore_errors=True)
+    else:
+        os.replace(tmp, final)
+
+
+def write_df(df, path: Path) -> None:
+    """Write a DataFrame as one Parquet directory at ``path`` (temp, then swap)."""
+    tmp = temp_path(Path(path))
+    df.coalesce(1).write.mode("overwrite").parquet(str(tmp))
+    swap_into_place(tmp, Path(path))
+
+
+def write_json(obj, path: Path) -> None:
+    tmp = temp_path(Path(path))
+    tmp.write_text(json.dumps(obj, indent=2, sort_keys=True, default=str) + "\n")
+    swap_into_place(tmp, Path(path))
+
+
 def write_parquet(spark: SparkSession, rows: list[dict], schema, path: Path) -> None:
     df = spark.createDataFrame([tuple(r[f.name] for f in schema.fields) for r in rows], schema)
-    df.coalesce(1).write.mode("overwrite").parquet(str(path))
+    write_df(df, path)
 
 
 def write_run(
@@ -55,9 +99,7 @@ def write_run(
     d.mkdir(parents=True, exist_ok=True)
     write_parquet(spark, suff, SUFFSTATS_SCHEMA, d / "suffstats.parquet")
     write_parquet(spark, results, RESULTS_SCHEMA, d / "results.parquet")
-    tmp = d / "summary.json.tmp"
-    tmp.write_text(json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n")
-    shutil.move(tmp, d / "summary.json")
+    write_json(summary, d / "summary.json")
     return d
 
 

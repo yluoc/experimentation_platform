@@ -51,6 +51,7 @@ func main() {
 		lateness   = flag.Duration("lateness", 48*time.Hour, "lateness window (parquet mode; must match the sink)")
 		maxSkew    = flag.Duration("max-skew", time.Hour, "max clock skew (parquet mode; must match the sink)")
 		fsync      = flag.Bool("fsync", false, "fsync files (parquet mode; off because the output is regenerable)")
+		firstOff   = flag.Int64("first-offset", 0, "offset of the first record in every partition (parquet mode); a second pass into the same tree uses a higher one, like records Kafka receives later")
 	)
 	flag.Parse()
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
@@ -63,7 +64,7 @@ func main() {
 	case "kafka":
 		s, err = toKafka(in, strings.Split(*brokers, ","))
 	case "parquet":
-		s, err = toParquet(in, batch.Options{Root: *out, Lateness: *lateness, MaxSkew: *maxSkew, NoSync: !*fsync}, *partitions, *maxRows)
+		s, err = toParquet(in, batch.Options{Root: *out, Lateness: *lateness, MaxSkew: *maxSkew, NoSync: !*fsync}, *partitions, *maxRows, *firstOff)
 	default:
 		err = fmt.Errorf("unknown -mode %q", *mode)
 	}
@@ -165,7 +166,7 @@ type partKey struct {
 	p     int32
 }
 
-func toParquet(in *bufio.Reader, o batch.Options, partitions, maxRows int) (summary, error) {
+func toParquet(in *bufio.Reader, o batch.Options, partitions, maxRows int, firstOffset int64) (summary, error) {
 	type part struct {
 		buf  batch.Buffer
 		next int64
@@ -198,7 +199,7 @@ func toParquet(in *bufio.Reader, o batch.Options, partitions, maxRows int) (summ
 			if err != nil {
 				return err
 			}
-			p = &part{buf: buf}
+			p = &part{buf: buf, next: firstOffset}
 			parts[k] = p
 		}
 		if _, err := p.buf.Add(&batch.Record{Topic: e.topic, Partition: k.p, Offset: p.next,

@@ -6,6 +6,8 @@ requires-python = ">=3.11"
 # Runtime dependencies are added in the phase that first needs them
 # (numpy/scipy/xxhash/pyspark/dagster); see docs/PROGRESS.md.
 dependencies = [
+    "dagster>=1.13.32",
+    "dagster-webserver>=1.13.32",
     "numpy>=2.4.6",
     "pyspark>=3.5,<3.6",
     "scipy>=1.17.1",
