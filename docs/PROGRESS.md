@@ -461,9 +461,68 @@ make dashboard-e2e             # Playwright: smoke test + screenshots -> docs/sc
 - Metric direction (higher is better?) is not in the data model, so the scorecard colours by sign (D43).
 - The JS bundle is 722 kB (Recharts); no code splitting.
 
+## Phase 7: deploy, CI and write-up (done; CI not yet run on GitHub)
+
+### What's done
+- **Images** (`deploy/docker/`, D46):
+  - `go.Dockerfile` has targets `assignment`, `sink` and `resultsapi`. The results API image includes the dashboard, built in a Node stage. They run on distroless/static as uid 65532 and are 27–40 MB.
+  - `pipeline.Dockerfile` holds the simulator, PySpark analysis, Dagster and migrations: Python 3.12 + JRE 17, uid 65532, 1.96 GB.
+- **`make demo`** (`deploy/demo.sh`, `deploy/demo-pipeline.sh`, compose profile `app`, `simulator/configs/demo.toml`; D45, D47). The host needs only Docker, make, bash and curl. Each run:
+  1. builds the images and starts the stack;
+  2. resets the `abp_demo` database, the topics and the sink volume;
+  3. simulates 90k users × 14 days for three experiments (a real effect, an A/A test, an SRM fault) into Kafka;
+  4. waits for the sink's committed lag to reach 0, then checks the Parquet against the ground truth with `pqcheck`;
+  5. registers the experiments, runs the Dagster job and prints the primary-metric results and URLs.
+- **Kubernetes** (`deploy/helm/abplatform`, `deploy/k3d-up.sh`; D48):
+  - One chart: assignment, sink, results API + Traefik Ingress, Dagster webserver and daemon, Postgres and Redpanda StatefulSets, a setup Job (topics, migrations) and an optional seed Job.
+  - Every pod has probes, requests and limits, runs as non-root (read-only root filesystem for the app pods) and carries Prometheus annotations where it serves metrics.
+  - `make k3d-up` creates the cluster, imports the images, installs the chart, waits for the seed Job and checks the dashboard through the ingress.
+- **`/metrics`** on the assignment service and the results API (D50).
+- **CI** (`.github/workflows/`; D49, D51):
+  - `ci.yml`: lint and tests for Go, Python and TypeScript, proto/vector/chart checks, integration tests, and `buf breaking` on PRs.
+  - `images.yml`: on main, build → Trivy → push to GHCR → k3d smoke test.
+  - `nightly.yml`: `make validate-nightly` (the A/A gate).
+- **Validation CLI:** `run --only <checks>` and `check-aa`.
+- **Docs:** README rewritten (results table, quick start, design highlights, validation charts, CI, limitations, AI usage, screenshots), `docs/RESUME_BULLETS.md`, DESIGN §15, DECISIONS D45–D51, `docs/results/README.md` index.
+- **Dependencies:** none added to the code beyond `prometheus/client_golang` in the `resultsapi` module (approved in D15). Tools installed in `~/.local/bin` with checksums verified: k3d v5.9.0, Helm v4.3.2, Trivy v0.77.0. `golang.org/x/net` was bumped to v0.62.0 (CVE fix).
+
+### Measured
+- **`make demo`: 241 s** in a copy of the tree with only the files git would ship and no Go/uv/Node on the PATH ([results/phase7-demo.txt](results/phase7-demo.txt)). The sink drain took 138 s and the Dagster job + checks 70 s. That was with Docker's layer cache warm; the first build of all four images took 92 s.
+  - The sink wrote exactly 4,044,470 rows (265,648 exposures + 3,778,822 metric events), and pqcheck passed.
+  - `home_feed` +3.31% sessions [+1.93%, +4.70%] (truth +3%), trusted. `checkout_copy` (A/A) revenue +3.97% [−0.87%, +8.81%], p = 0.10, not significant. `search_ranking` SRM p = 3.9e-10, untrusted. Every latency guardrail passes.
+- **`make k3d-up`: 278 s** on an existing cluster (creating it took 27 s): all pods Ready, setup Job 14 s, seed Job 4m07s, dashboard and API reachable on :8088, same results as compose ([results/phase7-k3d.txt](results/phase7-k3d.txt)).
+- **Trivy** ([results/phase7-trivy.txt](results/phase7-trivy.txt)): the three Go images have no HIGH/CRITICAL findings, and the pipeline image's OS packages have none either. 82 findings (78 HIGH, 4 CRITICAL) remain in jars bundled inside the PySpark 3.5.10 wheel; they are reported, not gated (D51).
+- **`make validate-nightly`: 30 s** here; it reproduces the committed `aa.json` exactly ([results/phase7-validate-nightly.txt](results/phase7-validate-nightly.txt)).
+
+### Tests (all pass)
+- `make lint test`: Go lint 0 issues; Python 127 passed / 7 skipped; Vitest 33 passed.
+- `make test-integration`: Go ok, Python 134 passed.
+- `make proto-check vectors-check chart-check` pass. `make proto-breaking PROTO_AGAINST='.git#ref=HEAD~3,subdir=proto'` passes.
+- New tests: `TestWithMetrics` (assignment/admin, resultsapi), `test_only_and_check_aa`.
+
+### How to run
+```bash
+make demo                 # ~4 min after the first build; dashboard http://localhost:8091/, Dagster :3000
+make demo-down            # stop the app containers (make down stops Postgres/Redpanda)
+make k3d-up               # needs k3d, helm, kubectl; dashboard http://localhost:8088/
+make k3d-down
+make images scan          # build, Trivy
+make validate-nightly     # the nightly A/A gate
+make chart-check
+```
+
+### Known issues / left
+- **CI has not run on GitHub.** The workflows were checked by running each `make` target they call locally; the Actions themselves (GHCR push, trivy-action, the k3d job on a runner) run on the first push to main.
+- The Dagster UI shows only the last day's partition as materialized after `make demo` (the job recomputes every daily snapshot, D27/D45). `make pipeline-demo` shows the per-day backfill.
+- The k3d seed waits for the sink by polling pqcheck, so a real data mismatch looks like a 15-minute timeout (D47).
+- The jar CVEs in the PySpark wheel (D51).
+- Single node only: one ReadWriteOnce volume shared by the sink, Dagster and the seed Job (D48).
+- Go module paths are still `abplatform/...` (D10). External `go get` of the SDK needs the mechanical rename.
+- The phase 6 screenshots come from `make dashboard-data` (four experiments), not from the `make demo` data set.
+
 ## Notes for later
-- **Phase 7:** `make demo` can reuse `make pipeline-demo`, or `ABP_REGISTRY=postgres` once experiments are created through the admin API. Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
-- **Phase 7:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10). Dockerfile for `cmd/assignment`.
-- **Phase 7:** `make demo` can chain `make dashboard-data` and `bin/resultsapi -static dashboard/dist` (one process serves UI + API). Dockerfiles for `resultsapi` (with the built dashboard) and the assignment service; the Playwright smoke test can run in CI against the compose stack after `dashboard-data`. CI needs Node and `npm ci` for `make test`.
-- **Phase 7:** an outcome-dependent SRM example for the README (`drop_mode = "light_users"` on one experiment) would show a biased "win" behind the banner; per-experiment `drop_mode` is not supported yet (only the rate).
+- Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
+- Rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10).
+- The Playwright smoke test could run in CI against `make demo`'s stack.
+- An outcome-dependent SRM example (`drop_mode = "light_users"` on one experiment) would show a biased "win" behind the banner; per-experiment `drop_mode` is not supported yet (only the rate).
 

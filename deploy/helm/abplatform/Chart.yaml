@@ -1,0 +1,9 @@
+apiVersion: v2
+name: abplatform
+description: >-
+  Experimentation platform: assignment service, Kafka->Parquet sink, results API
+  with the dashboard, Dagster, plus single-node Postgres and Redpanda for a
+  local (k3d) cluster.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

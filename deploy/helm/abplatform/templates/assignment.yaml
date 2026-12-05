@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-assignment
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "abp.selector" (dict "root" . "name" "assignment") | nindent 4 }}
+  ports:
+    - { name: http, port: 8090, targetPort: http }
+    - { name: grpc, port: 9090, targetPort: grpc }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-assignment
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.assignment.replicas }}
+  selector:
+    matchLabels: {{- include "abp.selector" (dict "root" . "name" "assignment") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "abp.labels" . | nindent 8 }}
+        {{- include "abp.selector" (dict "root" . "name" "assignment") | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8090"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext: {{- include "abp.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "abp.waitForSchema" . | nindent 8 }}
+      containers:
+        - name: assignment
+          image: {{ include "abp.image" (dict "root" . "name" "assignment") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-http", ":8090", "-grpc", ":9090"]
+          env:
+            {{- include "abp.dbEnv" . | nindent 12 }}
+          ports:
+            - { name: http, containerPort: 8090 }
+            - { name: grpc, containerPort: 9090 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          securityContext: {{- include "abp.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.assignment.resources | nindent 12 }}

@@ -70,7 +70,7 @@ func run(httpAddr, grpcAddr, dbURL string, cooldown, resync time.Duration, log *
 		}
 	}()
 
-	hs := &http.Server{Addr: httpAddr, Handler: admin.Handler(st, log), ReadHeaderTimeout: 5 * time.Second}
+	hs := &http.Server{Addr: httpAddr, Handler: admin.WithMetrics(admin.Handler(st, log)), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)

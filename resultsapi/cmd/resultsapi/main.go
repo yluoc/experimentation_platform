@@ -53,7 +53,7 @@ func run(addr, dbURL, admin, static string, grace time.Duration, log *slog.Logge
 			return err
 		}
 	}
-	hs := &http.Server{Addr: addr, Handler: resultsapi.Handler(cfg), ReadHeaderTimeout: 5 * time.Second}
+	hs := &http.Server{Addr: addr, Handler: resultsapi.WithMetrics(resultsapi.Handler(cfg)), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)

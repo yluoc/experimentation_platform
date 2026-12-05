@@ -422,3 +422,67 @@ Each entry: context → options → decision → consequence. Newest last.
   - No router library: three hash routes (`#/`, `#/experiments/:id/:tab`, `#/admin`) in 15 lines. The CI chart is plain SVG (a forest plot is a few lines; Recharts is used for the two time-series charts and the exposure bars).
   - Playwright runs the headless Chromium shell, which needs no extra system packages here.
 - **Consequence:** `make test` now also type-checks the dashboard and runs Vitest (it runs `npm ci` first if `node_modules` is missing). The Playwright tests need the stack and data, so they are a separate target (`make dashboard-e2e`).
+
+## D45. `make demo` runs everything in containers (phase 7)
+
+- **Context:** the demo must work from a clean clone by following the README alone. The developer targets need Go, uv, a JDK, Node and psql on the host.
+- **Options:** (a) chain the existing host targets (`dashboard-data`, `run-resultsapi`, ...), (b) build images and run every step in containers with compose.
+- **Decision:** (b). `deploy/demo.sh` builds the four images, starts Postgres and Redpanda, then the assignment service, sink, results API (serving the built dashboard) and Dagster webserver from the compose profile `app`. The simulator, pqcheck, registration and the Dagster job run in one-shot `pipeline` containers. The data goes through the real path: simulator → Kafka → sink → Parquet volume → Dagster/Spark → Postgres → results API.
+  - Every run starts clean: database `abp_demo` is dropped and recreated, topics and the sink's consumer group are reset, the `demodata` volume is removed. The `abplatform` database used by tests and the phase 1–6 targets is never touched.
+  - The Dagster job runs for the last day only. It recomputes every daily snapshot (D27), so the time series is complete; the other 13 partitions show as not materialized in the Dagster UI. `make pipeline-demo` shows the per-day backfill.
+- **Consequence:** the host needs Docker (compose v2), bash, curl and make. The first run pulls the base images and builds (92 s measured, mostly the Python image); later runs reuse the layer cache.
+
+## D46. Images: distroless for Go, one Python image for the data steps (phase 7)
+
+- **Context:** the phase asks for multi-stage, non-root, small images.
+- **Decision:**
+  - The Go services (assignment, sink, results API) are static binaries (`CGO_ENABLED=0`, `-trimpath -s -w`) on `gcr.io/distroless/static-debian13:nonroot`, uid 65532. They are 27–40 MB. The results API image also carries the built dashboard (a Node build stage), so one process serves UI and API.
+  - The simulator, analysis, Dagster and migrations share one image, `pipeline`: `python:3.12-slim-bookworm` + OpenJDK 17 JRE (PySpark 3.5 supports Java 8/11/17) + `psql` + the uv-locked environment (`--no-dev`) + three Go helpers (`emit`, `pqcheck`, `assign`). It runs as uid 65532 too.
+- **Consequence:** the `pipeline` image is 1.96 GB, most of it the PySpark wheel, the JRE and scipy/numpy. It is not small. Splitting it (a Spark image without Dagster, a slim simulator image) would save little, because every step that needs Dagster also needs Spark. Distroless images have no shell, so compose cannot run a health-check command inside them; `deploy/demo.sh` polls their HTTP endpoints instead, and Kubernetes uses `httpGet` probes.
+
+## D47. How the demo knows the sink has caught up (phase 7)
+
+- **Context:** the sink is a long-running consumer with no "done" signal. The analysis must not start before every event is in Parquet.
+- **Decision:**
+  - Compose (`make demo`): poll `rpk group describe` until every partition of both topics has a committed offset equal to its end offset. The sink commits an offset only after the Parquet files holding those records are renamed into place (D20), so committed lag 0 means everything is on disk. Then `pqcheck` must pass once.
+  - Kubernetes (the seed Job): the Job cannot run `rpk` against the group from inside the pipeline image, so it retries `pqcheck` (Parquet vs the simulator's ground truth; it also fails on `.tmp` files) every 10 s for up to `seed.waitSeconds`.
+- **Consequence:** both waits end in the same check: the Parquet tree matches the ground truth exactly. A real data problem looks like a timeout in Kubernetes; the Job then prints the last pqcheck report.
+
+## D48. One Helm chart with in-chart Postgres and Redpanda (phase 7)
+
+- **Context:** the phase asks for charts for the five services, with Postgres and Redpanda through community charts or simple manifests.
+- **Options:** (a) the Bitnami Postgres chart and the Redpanda chart as dependencies, (b) simple single-replica StatefulSets in our chart.
+- **Decision:** (b), in one chart `deploy/helm/abplatform`. The Redpanda chart brings an operator-style setup (TLS, cert-manager, several brokers) that is far more than a laptop needs. Bitnami's free image catalogue changed in 2025, so the chart would need image overrides anyway.
+  - A `setup` Job per Helm revision creates the topics with 6 partitions (auto-create is off, so nothing creates a 1-partition topic first) and applies the migrations. It is a plain Job, not a hook: with `--wait`, a post-install hook would run only after the Deployments are ready, and they wait for the schema.
+  - Assignment, results API and Dagster have an init container that waits for the newest migration (`migrations.latest`, checked against `assignment/migrations/` by `make chart-check`). The sink and the seed Job wait for the topics.
+  - The sink, Dagster and the seed Job share one ReadWriteOnce volume (`/data`). That is enough on a single node; a multi-node cluster needs object storage for the Parquet tree (S3/MinIO), which the sink does not support yet.
+  - All pods run as non-root with a read-only root filesystem (except Postgres and Redpanda, whose images write to their data directories), have requests and limits, and readiness/liveness probes. Prometheus scrape annotations are on every pod that serves metrics: assignment, sink, results API (`/metrics`, D50) and Redpanda (`/public_metrics`).
+- **Consequence:** `helm install` is enough on k3d. For production, Postgres and Redpanda should come from managed services or their operators; the chart's `postgres`/`redpanda` sections would then be replaced by connection settings.
+
+## D49. CI split: PR checks, main images, nightly A/A gate (phase 7)
+
+- **Decision:**
+  - Every push and PR (`ci.yml`): `make lint test` (Go, Python, TypeScript), generated code and golden vectors up to date, `make chart-check`, integration tests against compose Postgres + Redpanda. PRs also run `buf breaking` against the base branch.
+  - Main (`images.yml`): build the four images, scan each with Trivy, push them to GHCR (`abplatform-<name>:<sha>` and `:main`), then run `deploy/k3d-up.sh` with those images on a k3d cluster: chart install, seed Job, dashboard and API checked through the ingress.
+  - Images are built, scanned, and pushed only if the scan passes. Trivy fails the build on HIGH or CRITICAL findings that have a fixed version (`--ignore-unfixed`). Findings without a fix are reported but don't block, since nothing in this repo can act on them. The `pipeline` image is gated on OS packages only (D51).
+  - Nightly (`nightly.yml`): `make validate-nightly` runs §1 of the validation suite (2,000 A/A experiments) and `python -m validation check-aa` fails if any false-positive-rate CI misses 0.05. The other sections take 20+ minutes and test power and coverage, which a broken test statistic would also break in A/A.
+- **Consequence:** the seeds are fixed, so the nightly run reproduces the committed `aa.json` exactly unless code or dependencies change. It is a regression test of the statistics, not a fresh random draw. A dependency update (numpy, scipy) that changed the results would show up there first.
+
+## D50. `/metrics` on the assignment service and the results API (phase 7)
+
+- **Context:** the chart should carry Prometheus scrape annotations, but only the sink served metrics.
+- **Decision:** both HTTP servers are wrapped by `WithMetrics` (in `assignment/admin` and `resultsapi`): `/metrics` with Go runtime and process collectors, `abp_http_requests_total{code,method}` and `abp_http_request_duration_seconds{code,method}`, each with a `service` label. It uses `prometheus/client_golang`, already approved (D15). No per-route label: the admin API's paths carry ids, and the mux pattern is not exposed by the standard library middleware.
+- **Consequence:** the assignment service's gRPC config stream has no metrics yet (connected SDKs, snapshot pushes).
+
+## D51. Trivy policy for the `pipeline` image: OS packages gate, PySpark's bundled jars are reported (phase 7)
+
+- **Context:** the first scan found fixable HIGH/CRITICAL issues in two places.
+  - Go binaries: `golang.org/x/net` v0.60.0, CVE-2026-78661. Bumped to v0.62.0 in every module; the three Go images now have no findings.
+  - The `pipeline` image: 6 Debian packages (fixed by `apt-get upgrade` in the Dockerfile), and 82 findings (78 HIGH, 4 CRITICAL) in jars that ship inside the PySpark 3.5.10 wheel: the Hadoop client runtime, netty, jackson, derby, zookeeper, mesos, jetty and others.
+- **Options:**
+  - (a) gate on everything, so the main branch never builds images;
+  - (b) delete or replace jars inside the wheel, an untested Spark distribution;
+  - (c) move to PySpark 4.x, outside the stack in the brief;
+  - (d) gate the `pipeline` image on OS packages only and report its libraries.
+- **Decision:** (d). The jars' exposure is limited here. Spark runs in local mode inside a batch container: no cluster manager, no UI (`spark.ui.enabled=false`), no Hive metastore, and no listening ports reachable from outside the pod. It reads only Parquet written by our own sink. The three Go images and every OS package stay fully gated.
+- **Consequence:** `make scan` and `images.yml` print the jar findings on every build, so they stay visible ([docs/results/phase7-trivy.txt](results/phase7-trivy.txt)). Revisit when a PySpark 3.5 patch release updates its bundled jars, or when the stack moves to Spark 4. This is a known issue, not a fixed one.

@@ -156,3 +156,38 @@ def test_suite_smoke(tmp_path):
     assert main(["plots", "--out", str(tmp_path)]) == 0  # charts rebuilt from the saved files
     md = report.summary_md(tmp_path)
     assert md.count("\n| ") > 15 and "A/A false-positive rate" in md
+
+
+def test_only_and_check_aa(tmp_path, capsys):
+    """--only selects checks (n80 needs power); check-aa fails when a CI misses 0.05."""
+    from validation.__main__ import CHECKS, _parse_only, main
+
+    assert _parse_only(None) == set(CHECKS)
+    assert _parse_only("aa, peeking") == {"aa", "peeking"}
+    with pytest.raises(SystemExit, match="unknown"):
+        _parse_only("aa,bogus")
+    with pytest.raises(SystemExit, match="n80 needs power"):
+        _parse_only("n80")
+
+    def fpr(k, n, lo, hi):
+        return {"k": k, "n": n, "rate": k / n, "lo": lo, "hi": hi}
+
+    aa = {
+        "metrics": {
+            "sessions": {
+                "raw": {"fpr": fpr(81, 2000, 0.032, 0.050), "fpr_ci_contains_alpha": True},
+                "cuped": {"fpr": fpr(88, 2000, 0.035, 0.054), "fpr_ci_contains_alpha": True},
+            }
+        }
+    }
+    (tmp_path / "aa.json").write_text(json.dumps(aa))
+    assert main(["check-aa", "--out", str(tmp_path)]) == 0
+    assert "A/A check: pass" in capsys.readouterr().out
+    aa["metrics"]["sessions"]["cuped"] = {
+        "fpr": fpr(140, 2000, 0.059, 0.082),
+        "fpr_ci_contains_alpha": False,
+    }
+    (tmp_path / "aa.json").write_text(json.dumps(aa))
+    assert main(["check-aa", "--out", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "DOES NOT contain 0.05" in out and "A/A check: FAIL" in out

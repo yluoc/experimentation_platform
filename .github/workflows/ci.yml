@@ -1,5 +1,9 @@
 name: ci
 
+# Every push and PR: lint + unit tests (Go, Python, TypeScript), generated code
+# and golden vectors up to date, Helm chart lint, integration tests against
+# Postgres + Redpanda. PRs also run `buf breaking` against the base branch.
+
 on:
   push:
   pull_request:
@@ -7,10 +11,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -23,11 +31,21 @@ jobs:
         with:
           enable-cache: true
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - uses: azure/setup-helm@v4
+
       - name: Install Go tools
         run: make tools
 
-      - name: Install Python deps
-        run: uv sync --locked
+      - name: Install Python and dashboard deps
+        run: |
+          uv sync --locked
+          npm --prefix dashboard ci
 
       - name: Generated code is up to date
         run: make proto-check
@@ -35,12 +53,35 @@ jobs:
       - name: Golden vectors are reproducible
         run: make vectors-check
 
-      - name: Lint and test
+      - name: Lint and unit tests (Go, Python, TypeScript)
         run: make lint test
+
+      - name: Helm chart
+        run: make chart-check
+
+  proto-breaking:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+
+      - name: Install buf
+        run: make tools
+
+      - name: buf breaking against the base branch
+        run: make proto-breaking PROTO_AGAINST='.git#branch=origin/${{ github.base_ref }},subdir=proto'
 
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -48,6 +89,18 @@ jobs:
         with:
           go-version-file: go.work
           cache-dependency-path: "**/go.sum"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Python deps
+        run: uv sync --locked
 
       - name: Start Postgres and Redpanda
         run: make up

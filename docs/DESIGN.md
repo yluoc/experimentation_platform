@@ -347,3 +347,19 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
   - **Admin:** experiments from the admin API with start / stop / ramp; create-experiment form (layer, owner, metrics, guardrails, variants with weights, allocation, targeting JSON); create layer. Errors show the service's status and message (409 for unsafe ramps).
 - **Data for the demo:** `make dashboard-data` simulates `simulator/configs/dashboard.toml` (the phase 5 run plus `search_ranking`, whose treatment loses 5% of its exposure events), registers the experiments (D41) and runs the Dagster job for the last day, which loads every daily snapshot into `results` and sets trust.
 
+
+## 15. Deployment and CI (phase 7)
+
+```
+make demo (docker compose)                 make k3d-up (Helm chart deploy/helm/abplatform)
+  postgres, redpanda      (infra)            StatefulSets: postgres, redpanda
+  assignment, sink, resultsapi, dagster      Deployments: assignment, sink, resultsapi (+Ingress),
+  pipeline (one-shot: simulate, analyze)                  dagster-webserver, dagster-daemon
+                                             Jobs: setup (topics, migrations), seed (optional)
+```
+
+- **Images** (`deploy/docker/`): the Go services on distroless/static as uid 65532, with the results API carrying the built dashboard; one Python `pipeline` image for the simulator, Spark analysis, Dagster and migrations (D46).
+- **Data path in both:** simulator → Kafka → sink → Parquet volume → Dagster job (Spark + stats) → Postgres → results API → dashboard. The steps are the same script, `deploy/demo-pipeline.sh` (D45, D47).
+- **Start-up order** without hooks: init containers wait for the newest migration or for the topics (D48).
+- **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50).
+- **CI** (`.github/workflows/`): `ci.yml` on every push/PR, `images.yml` on main (build, Trivy, push, k3d smoke test), `nightly.yml` (A/A calibration gate) (D49, D51).

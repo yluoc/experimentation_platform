@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-data
+  labels: {{- include "abp.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep   # keep the Parquet and Dagster history on uninstall
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: {{ .Values.data.storage }} } }

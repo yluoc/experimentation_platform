@@ -1,0 +1,73 @@
+# `make demo` (phase 7): three experiments, 14 days, 90k users, through
+# Kafka -> sink -> Dagster.
+#   home_feed       a real effect: +3% sessions per user, no latency change
+#   checkout_copy   an A/A test: the treatment is identical to control
+#   search_ranking  +3% clicks, but the treatment's exposure logging loses 5%
+#                   of events (a logging bug): sample-ratio mismatch
+# Each experiment is in its own layer, so every user is in all three.
+# owner / description / hypothesis are read by simulator/register.py only.
+seed = 20261205
+users = 90000
+start = "2026-11-16T00:00:00Z"   # experiment start; the pre-period precedes it
+days = 14
+pre_days = 14
+pre_existing_fraction = 0.6
+lateness_hours = 48              # must match the sink's -lateness
+
+[behavior]
+sessions_per_day = 0.8
+propensity_sigma = 0.9
+impressions_per_session = 8.0
+ctr = 0.05
+purchase_prob = 0.03
+revenue_mean = 40.0
+revenue_sigma = 1.0
+latency_ms_median = 250.0
+latency_sigma = 0.35
+
+[faults]
+duplicate_rate = 0.01
+late_rate = 0.01
+
+[[experiments]]
+key = "home_feed"
+owner = "feed-team"
+description = "Larger home-feed page size."
+hypothesis = "More items per page bring users back more often, without hurting latency."
+layer = "home"
+primary_metric = "sessions"
+guardrails = ["latency_per_session"]
+variants = [
+  { key = "control", weight = 0.5, control = true },
+  { key = "treatment", weight = 0.5 },
+]
+[experiments.effects.treatment]
+sessions = 0.03
+
+[[experiments]]
+key = "checkout_copy"
+owner = "growth-team"
+description = "A/A test: the 'treatment' copy is identical to control."
+hypothesis = "None (A/A); any significant result is a false positive."
+layer = "checkout"
+primary_metric = "revenue"
+guardrails = ["latency_per_session"]
+variants = [
+  { key = "control", weight = 0.5, control = true },
+  { key = "treatment", weight = 0.5 },
+]
+
+[[experiments]]
+key = "search_ranking"
+owner = "search-team"
+description = "New ranking model for search results."
+hypothesis = "Better ranking raises clicks per user."
+layer = "search"
+primary_metric = "clicks"
+drop_treatment_exposures = 0.05   # the treatment's exposure logging loses 5% of events
+variants = [
+  { key = "control", weight = 0.5, control = true },
+  { key = "treatment", weight = 0.5 },
+]
+[experiments.effects.treatment]
+clicks = 0.03

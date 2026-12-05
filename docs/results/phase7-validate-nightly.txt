@@ -1,0 +1,20 @@
+# Phase 7: nightly CI gate, produced by: make validate-nightly
+# date: 2026-12-05T07:08:26Z  commit: 10dfab7-dirty  logical cpus: 24
+
+$ time make validate-nightly
+uv run python -m validation run --only aa --out data/validation-nightly
+[aa]
+  aa: 2000 runs x 10,000 users, 14 days (22 procs)
+[aa] 27.3 s
+validation run --only aa: 28.1 s -> data/validation-nightly (no summary.md)
+uv run python -m validation check-aa --out data/validation-nightly
+A/A sessions  raw    FPR 0.0405 95% CI [0.0323, 0.0501] over 2000 runs: contains 0.05
+A/A sessions  cuped  FPR 0.0440 95% CI [0.0354, 0.0539] over 2000 runs: contains 0.05
+A/A revenue   raw    FPR 0.0530 95% CI [0.0436, 0.0637] over 2000 runs: contains 0.05
+A/A revenue   cuped  FPR 0.0540 95% CI [0.0445, 0.0648] over 2000 runs: contains 0.05
+A/A ctr       raw    FPR 0.0515 95% CI [0.0422, 0.0621] over 2000 runs: contains 0.05
+A/A check: pass
+
+real	0m29.767s
+user	5m29.392s
+sys	4m11.139s

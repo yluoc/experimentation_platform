@@ -1,0 +1,74 @@
+# Results API; also serves the dashboard at / and proxies /api/admin/ to the
+# assignment service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-resultsapi
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "abp.selector" (dict "root" . "name" "resultsapi") | nindent 4 }}
+  ports:
+    - { name: http, port: 8091, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-resultsapi
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.resultsapi.replicas }}
+  selector:
+    matchLabels: {{- include "abp.selector" (dict "root" . "name" "resultsapi") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "abp.labels" . | nindent 8 }}
+        {{- include "abp.selector" (dict "root" . "name" "resultsapi") | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8091"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext: {{- include "abp.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "abp.waitForSchema" . | nindent 8 }}
+      containers:
+        - name: resultsapi
+          image: {{ include "abp.image" (dict "root" . "name" "resultsapi") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-http", ":8091", "-admin", "http://{{ .Release.Name }}-assignment:8090"]
+          env:
+            {{- include "abp.dbEnv" . | nindent 12 }}
+          ports:
+            - { name: http, containerPort: 8091 }
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /api/healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          securityContext: {{- include "abp.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.resultsapi.resources | nindent 12 }}
+{{- if .Values.resultsapi.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-dashboard
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.resultsapi.ingress.className }}
+  rules:
+    - {{- with .Values.resultsapi.ingress.host }}
+      host: {{ . }}
+      {{- end }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-resultsapi
+                port: { name: http }
+{{- end }}

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# `make demo`: the whole platform on docker compose, from a clean clone.
+#
+#  1. build the images (deploy/docker/), start Postgres + Redpanda
+#  2. reset: a fresh database $ABP_DEMO_DB, fresh topics and sink output
+#  3. migrate, start assignment service, sink, results API (+ dashboard), Dagster
+#  4. simulate 14 days of traffic for 3 experiments into Kafka
+#     (simulator/configs/demo.toml: a real effect, an A/A test, an SRM fault)
+#  5. wait until the sink has written and committed every record
+#  6. check the Parquet against the ground truth, register the experiments,
+#     run the Dagster job, print the primary-metric results
+#  7. print the URLs
+# Needs Docker (with compose v2), bash and curl.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+DB=${ABP_DEMO_DB:-abp_demo}
+export ABP_DEMO_DB=$DB
+COMPOSE=(docker compose --progress quiet -f deploy/docker-compose.yml)
+GROUP=abp-sink-demo
+T0=$(date +%s)
+declare -a TIMES=()
+
+phase() { # phase NAME: print and remember the duration of the previous phase
+  local now; now=$(date +%s)
+  [[ -n "${PHASE:-}" ]] && TIMES+=("$(printf '%-34s %4d s' "$PHASE" $(( now - PSTART )))")
+  PHASE=$1 PSTART=$now
+  [[ "$1" == done ]] || printf '\n== %s\n' "$1"
+}
+
+wait_http() { # wait_http URL NAME
+  for _ in $(seq 120); do curl -sf -o /dev/null "$1" && return 0; sleep 0.5; done
+  echo "$2 did not come up ($1)" >&2; "${COMPOSE[@]}" logs --tail 50 >&2; exit 1
+}
+
+rpk() { "${COMPOSE[@]}" exec -T redpanda rpk "$@"; }
+
+phase "build images"
+"${COMPOSE[@]}" --profile app build --quiet
+
+phase "start Postgres + Redpanda"
+"${COMPOSE[@]}" up -d --wait postgres redpanda
+
+phase "reset demo state"
+# Stop the app containers, then drop everything the last demo left behind.
+"${COMPOSE[@]}" --profile app rm -sf assignment sink resultsapi dagster >/dev/null
+docker volume rm -f abplatform_demodata >/dev/null
+"${COMPOSE[@]}" exec -T postgres psql -U abp -d postgres -X -q -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
+RPK="${COMPOSE[*]} exec -T redpanda rpk" deploy/topics.sh --reset
+rpk group delete "$GROUP" >/dev/null 2>&1 || true
+PSQL="${COMPOSE[*]} exec -T postgres psql -U abp -d $DB" deploy/migrate.sh
+
+phase "start services"
+"${COMPOSE[@]}" --profile app up -d assignment sink resultsapi dagster
+wait_http http://localhost:8090/healthz "assignment service"
+wait_http http://localhost:8091/api/healthz "results API"
+wait_http http://localhost:9102/metrics "sink"
+
+phase "simulate 14 days -> Kafka"
+"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh simulate
+
+phase "sink: wait until every record is in Parquet"
+# The sink commits offsets only after the Parquet files holding those records
+# are renamed into place, so committed lag 0 means everything is on disk.
+# Lag counts only once every partition of both topics has a committed offset
+# equal to its end offset.
+lag() {
+  rpk group describe "$GROUP" 2>/dev/null | awk '
+    $1 == "TOPIC" { for (i = 1; i <= NF; i++) col[$i] = i; next }
+    $1 ~ /^(exposures|metrics)\.v1$/ {
+      n++; cur = $col["CURRENT-OFFSET"]; end = $col["LOG-END-OFFSET"]
+      if (cur !~ /^[0-9]+$/) { missing++; next }
+      lag += end - cur
+    }
+    END { if (n < 12 || missing) print "uncommitted"; else print lag + 0 }'
+}
+for i in $(seq 600); do
+  l=$(lag)
+  [[ "$l" == 0 ]] && break
+  (( i % 10 == 0 )) && echo "  sink lag: $l"
+  sleep 1
+done
+[[ "$l" == 0 ]] || { echo "the sink did not catch up (lag $l)" >&2; exit 1; }
+curl -s http://localhost:9102/metrics | grep -E '^abp_sink_(rows|files)_written_total' |
+  awk '{split($1, a, "{"); s[a[1]] += $2} END {for (k in s) printf "  %s %d\n", k, s[k]}'
+
+phase "check, register, Dagster job"
+"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh analyze
+
+phase done
+echo
+echo "== make demo: $(( $(date +%s) - T0 )) s"
+printf '  %s\n' "${TIMES[@]}"
+cat <<EOF
+
+Dashboard:     http://localhost:8091/
+  home_feed       real effect (+3% sessions)     -> significant win
+  checkout_copy   A/A test                        -> no significant difference
+  search_ranking  5% of treatment exposures lost  -> red SRM banner, untrusted
+Dagster UI:    http://localhost:3000/   (the run is under Runs)
+Admin API:     http://localhost:8090/experiments
+Stop with:     make demo-down
+EOF

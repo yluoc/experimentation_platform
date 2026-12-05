@@ -1,0 +1,41 @@
+name: nightly
+
+# Reduced `make validate`: the A/A suite (2,000 simulated A/A experiments,
+# fixed seeds). Fails if any false-positive-rate 95% CI no longer contains
+# alpha = 0.05, i.e. if a change broke the calibration of the tests.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-aa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Python deps
+        run: uv sync --locked
+
+      - name: A/A validation (2,000 runs) and the FPR check
+        run: make validate-nightly
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-nightly
+          path: data/validation-nightly/

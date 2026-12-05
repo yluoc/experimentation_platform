@@ -1,0 +1,83 @@
+# Phase 7: make demo, produced by: make demo (deploy/demo.sh)
+# date: 2026-12-05T07:13:26Z  commit: 10dfab7-dirty (phase 7 tree, uncommitted)
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24  ram: 15 GB; Docker 29.1.3 on WSL2
+# Run in a copy of the tree with only the files git would ship (no bin/, data/, node_modules, .venv),
+# with PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin (no Go, uv, Node).
+# Docker's layer cache was warm (images built before). The first build of all four images, base images
+# pulled and empty caches, took:  $ time docker compose -f deploy/docker-compose.yml --profile app build
+#   real	1m32.045s
+# image sizes: abplatform/assignment:dev 31.7MB; abplatform/pipeline:dev 1.96GB; abplatform/resultsapi:dev 27.2MB; abplatform/sink:dev 39.7MB; 
+
+$ time make demo
+deploy/demo.sh
+
+== build images
+
+== start Postgres + Redpanda
+
+== reset demo state
+created exposures.v1 (6 partitions)
+created metrics.v1 (6 partitions)
+created deadletter.v1 (1 partitions)
+migrate: applying 0001_init
+migrate: applying 0002_results
+migrate: applying 0003_orchestration
+
+== start services
+
+== simulate 14 days -> Kafka
+simulated 90000 users, seed 20261205: 265648 exposures, 3778822 metric events (2.4s); output kafka in 10.4s; ground truth: /data/runs/demo/ground_truth.json
+demo-pipeline simulate: 13 s
+
+== sink: wait until every record is in Parquet
+  sink lag: uncommitted
+  sink lag: uncommitted
+  sink lag: 2651007
+  sink lag: 1937192
+  sink lag: 1401834
+  sink lag: 1020848
+  sink lag: 951891
+  sink lag: 515703
+  sink lag: 452973
+  sink lag: 373154
+  sink lag: 64846
+  abp_sink_rows_written_total 4044470
+  abp_sink_files_written_total 12242
+
+== check, register, Dagster job
+pqcheck OK: the sink's Parquet matches the simulator's ground truth
+registered 3 simulated experiment(s): home_feed, checkout_copy, search_ranking
+backfill 2026-11-29..2026-11-29: 1 partition(s)
+Setting default log level to "WARN".
+2026-11-29: ok in 53.3 s, 6 assets, 10 checks, failed: {'srm_checks.srm': 'warn'}
+backfill done in 54.9 s: 1/1 succeeded
+   experiment   |  metric  | basis | lift_pct |   ci_95_pct   |    p     |  srm_p   |   trust   
+----------------+----------+-------+----------+---------------+----------+----------+-----------
+ home_feed      | sessions | cuped |     3.31 | [1.93, 4.70]  |  1.9e-06 |  7.1e-02 | trusted
+ checkout_copy  | revenue  | cuped |     3.97 | [-0.87, 8.81] |  1.0e-01 |  2.9e-01 | trusted
+ search_ranking | clicks   | cuped |     2.12 | [0.16, 4.08]  |  3.2e-02 |  3.9e-10 | untrusted
+(3 rows)
+
+demo-pipeline analyze: 68 s
+
+== make demo: 241 s
+  build images                          9 s
+  start Postgres + Redpanda             1 s
+  reset demo state                      7 s
+  start services                        2 s
+  simulate 14 days -> Kafka            14 s
+  sink: wait until every record is in Parquet  138 s
+  check, register, Dagster job         70 s
+
+Dashboard:     http://localhost:8091/
+  home_feed       real effect (+3% sessions)     -> significant win
+  checkout_copy   A/A test                        -> no significant difference
+  search_ranking  5% of treatment exposures lost  -> red SRM banner, untrusted
+Dagster UI:    http://localhost:3000/   (the run is under Runs)
+Admin API:     http://localhost:8090/experiments
+Stop with:     make demo-down
+
+real	4m0.182s
+user	0m7.191s
+sys	0m9.246s
+exit 0

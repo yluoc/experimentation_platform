@@ -1,0 +1,126 @@
+name: images
+
+# On main: build the four images, scan them with Trivy, push them to GHCR,
+# then deploy them on a k3d cluster with the Helm chart and seed data
+# (deploy/k3d-up.sh) as a smoke test.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # pkg-types: what fails the build. The pipeline image gates on OS
+          # packages only; its jars come inside the PySpark wheel (DECISIONS.md D51).
+          - { name: assignment, file: deploy/docker/go.Dockerfile, target: assignment, gate: "os,library" }
+          - { name: sink, file: deploy/docker/go.Dockerfile, target: sink, gate: "os,library" }
+          - { name: resultsapi, file: deploy/docker/go.Dockerfile, target: resultsapi, gate: "os,library" }
+          - { name: pipeline, file: deploy/docker/pipeline.Dockerfile, target: "", gate: "os" }
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/abplatform-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (loaded locally, pushed only after the scan)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          load: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:main
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Trivy scan (fixable HIGH/CRITICAL fail the build)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          pkg-types: ${{ matrix.gate }}
+          exit-code: "1"
+          format: table
+
+      - name: Trivy report of the libraries not gated (pipeline image)
+        if: matrix.gate == 'os'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          pkg-types: library
+          exit-code: "0"
+          format: table
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        run: |
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:main"
+
+  k3d-smoke:
+    needs: build-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Install k3d
+        run: curl -sfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.9.0 bash
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the images built from this commit
+        run: |
+          for i in assignment sink resultsapi pipeline; do
+            docker pull "$REGISTRY/abplatform-$i:$GITHUB_SHA"
+            docker tag "$REGISTRY/abplatform-$i:$GITHUB_SHA" "abplatform/$i:dev"
+          done
+
+      - name: k3d cluster + Helm chart + seed data, dashboard checked through the ingress
+        run: SKIP_BUILD=1 deploy/k3d-up.sh
+
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl -n abplatform get all
+          kubectl -n abplatform describe pods | tail -200

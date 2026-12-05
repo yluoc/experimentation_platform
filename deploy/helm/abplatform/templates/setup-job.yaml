@@ -1,0 +1,63 @@
+# Creates the Kafka topics and applies the SQL migrations. Re-run on every
+# install/upgrade (the name carries the revision); both steps are idempotent.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-setup-{{ .Release.Revision }}
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {{- include "abp.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      securityContext: {{- include "abp.podSecurity" . | nindent 8 }}
+      initContainers:
+        - name: topics
+          image: {{ .Values.redpanda.image }}
+          env:
+            - { name: HOME, value: /tmp }
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              B="-X brokers={{ include "abp.brokers" . }} -X admin.hosts={{ .Release.Name }}-redpanda:9644"
+              until rpk cluster health $B | grep -qE 'Healthy:.+true'; do echo "waiting for redpanda"; sleep 2; done
+              # No auto-created topics: a client asking for one first would get 1 partition.
+              rpk cluster config set auto_create_topics_enabled false $B
+              # retention.ms=-1: the simulator replays weeks of history (DECISIONS.md D20).
+              for t in exposures.v1:6 metrics.v1:6 deadletter.v1:1; do
+                name=${t%%:*}; parts=${t##*:}
+                rpk topic describe "$name" $B >/dev/null 2>&1 && { echo "topic $name exists"; continue; }
+                rpk topic create "$name" -p "$parts" -r 1 -c retention.ms=-1 $B
+              done
+          securityContext: {{- include "abp.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+      containers:
+        - name: migrate
+          image: {{ include "abp.image" (dict "root" . "name" "pipeline") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            {{- include "abp.dbEnv" . | nindent 12 }}
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              until pg_isready -d "$DATABASE_URL" -q; do echo "waiting for postgres"; sleep 2; done
+              PSQL="psql $DATABASE_URL" deploy/migrate.sh
+          securityContext: {{- include "abp.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+      volumes:
+        - { name: tmp, emptyDir: {} }

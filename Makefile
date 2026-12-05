@@ -322,3 +322,56 @@ lint-go:
 lint-py:
 	uv run ruff check .
 	uv run ruff format --check .
+
+# ---------------------------------------------------------------- phase 7: demo, images, Kubernetes, CI
+IMAGES      := assignment sink resultsapi pipeline
+TRIVY_ARGS  ?= --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+NIGHTLY_OUT := data/validation-nightly
+
+.PHONY: demo
+demo: ## Whole platform on docker compose: build, 3 experiments x 14 days through Kafka + Dagster, print the dashboard URL
+	deploy/demo.sh
+
+.PHONY: demo-down
+demo-down: ## Stop the demo's app containers (Postgres/Redpanda keep running; `make down` stops them)
+	$(COMPOSE) --profile app stop assignment sink resultsapi dagster
+
+.PHONY: images
+images: ## Build the service images abplatform/{assignment,sink,resultsapi,pipeline}:dev
+	$(COMPOSE) --profile app build
+
+.PHONY: scan
+scan: ## Trivy scan of the images (fixable HIGH/CRITICAL fail; pipeline image: OS packages only, D51)
+	@fail=0; for i in assignment sink resultsapi; do echo "== trivy: abplatform/$$i:dev"; \
+		trivy image $(TRIVY_ARGS) abplatform/$$i:dev || fail=1; done; \
+	echo "== trivy: abplatform/pipeline:dev, OS packages (gating)"; \
+	trivy image $(TRIVY_ARGS) --pkg-types os abplatform/pipeline:dev || fail=1; \
+	echo "== trivy: abplatform/pipeline:dev, libraries (report only: jars bundled in the PySpark wheel, D51)"; \
+	trivy image $(TRIVY_ARGS) --pkg-types library --exit-code 0 abplatform/pipeline:dev; \
+	exit $$fail
+
+.PHONY: k3d-up
+k3d-up: ## k3d cluster + Helm chart (deploy/helm/abplatform) + seed data; dashboard on http://localhost:8088
+	deploy/k3d-up.sh
+
+.PHONY: k3d-down
+k3d-down: ## Delete the k3d cluster
+	k3d cluster delete abplatform
+
+.PHONY: chart-check
+chart-check: ## helm lint + the chart's migrations.latest is the newest migration
+	helm lint deploy/helm/abplatform
+	@latest=$$(ls assignment/migrations/*.sql | sort | tail -1 | xargs basename | sed 's/\.sql$$//'); \
+	grep -q "^  latest: $$latest$$" deploy/helm/abplatform/values.yaml || \
+	{ echo "values.yaml migrations.latest is not $$latest"; exit 1; }
+
+PROTO_AGAINST ?= .git\#branch=main,subdir=proto
+
+.PHONY: proto-breaking
+proto-breaking: ## buf breaking: protos vs PROTO_AGAINST (default: the main branch)
+	buf breaking proto --against '$(PROTO_AGAINST)'
+
+.PHONY: validate-nightly
+validate-nightly: ## Reduced validation: the A/A check only (2,000 runs); fails if an FPR CI misses 0.05
+	uv run python -m validation run --only aa --out $(NIGHTLY_OUT)
+	uv run python -m validation check-aa --out $(NIGHTLY_OUT)

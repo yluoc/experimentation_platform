@@ -1,0 +1,20 @@
+# Build context for deploy/docker/*.Dockerfile is the repo root; keep it small.
+.git
+.venv
+.claude
+.vscode
+.idea
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+/bin
+/data
+/docs
+/instructions
+notes.md
+dashboard/node_modules
+dashboard/dist
+dashboard/test-results
+dashboard/playwright-report
+dashboard/*.tsbuildinfo

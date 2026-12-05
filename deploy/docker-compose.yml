@@ -1,5 +1,11 @@
 # Local stack: Postgres 16 (config store, results) and single-node Redpanda
 # (Kafka API). Start with `make up`, stop with `make down`.
+#
+# Profile "app" (used by `make demo`, deploy/demo.sh) adds the platform's own
+# services, built from deploy/docker/: assignment service, sink, results API
+# (serving the dashboard), Dagster webserver, and `pipeline`, a one-shot
+# container for the simulator / analysis steps. They use the database
+# $ABP_DEMO_DB (default abp_demo), so the demo never touches `abplatform`.
 name: abplatform
 
 services:
@@ -58,6 +64,61 @@ services:
       redpanda:
         condition: service_healthy
 
+  assignment:
+    profiles: [app]
+    image: abplatform/assignment:dev
+    build: { context: .., dockerfile: deploy/docker/go.Dockerfile, target: assignment }
+    environment:
+      DATABASE_URL: postgres://abp:abp@postgres:5432/${ABP_DEMO_DB:-abp_demo}
+    ports: ["8090:8090", "9090:9090"]
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck: &no-shell-healthcheck
+      # distroless has no shell or curl: the binaries are checked from outside
+      # (deploy/demo.sh polls the HTTP endpoints); Kubernetes uses httpGet probes.
+      disable: true
+
+  sink:
+    profiles: [app]
+    image: abplatform/sink:dev
+    build: { context: .., dockerfile: deploy/docker/go.Dockerfile, target: sink }
+    command: ["-brokers", "redpanda:9092", "-group", "abp-sink-demo", "-metrics", ":9102"]
+    ports: ["9102:9102"]
+    volumes: ["demodata:/data"]
+    depends_on: { redpanda: { condition: service_healthy } }
+    healthcheck: *no-shell-healthcheck
+
+  resultsapi:
+    profiles: [app]
+    image: abplatform/resultsapi:dev
+    build: { context: .., dockerfile: deploy/docker/go.Dockerfile, target: resultsapi }
+    command: ["-db", "postgres://abp:abp@postgres:5432/${ABP_DEMO_DB:-abp_demo}", "-admin", "http://assignment:8090"]
+    ports: ["8091:8091"]
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck: *no-shell-healthcheck
+
+  dagster:
+    profiles: [app]
+    image: abplatform/pipeline:dev
+    build: { context: .., dockerfile: deploy/docker/pipeline.Dockerfile }
+    environment: &pipeline-env
+      ABP_DATABASE_URL: postgres://abp:abp@postgres:5432/${ABP_DEMO_DB:-abp_demo}
+      ABP_DATA_ROOT: /data/events
+      ABP_REGISTRY: /data/runs/demo/experiments.json
+      ABP_RESULTS_ROOT: /data/runs/demo/pipeline
+      ABP_ALERT_WEBHOOK: ""
+      BROKERS: redpanda:9092
+    ports: ["3000:3000"]
+    volumes: ["demodata:/data"]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  pipeline:
+    profiles: [tools]
+    image: abplatform/pipeline:dev
+    environment: *pipeline-env
+    volumes: ["demodata:/data"]
+    depends_on: { postgres: { condition: service_healthy }, redpanda: { condition: service_healthy } }
+
 volumes:
   pgdata:
   redpanda:
+  demodata:

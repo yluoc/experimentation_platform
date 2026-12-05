@@ -1,0 +1,51 @@
+# Kafka -> Parquet sink. Writes hourly partitions to the shared data volume.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-sink
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.sink.replicas }}
+  # Recreate: the data volume is ReadWriteOnce and a rolling update would
+  # briefly run two consumers rebalancing the same partitions.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "abp.selector" (dict "root" . "name" "sink") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "abp.labels" . | nindent 8 }}
+        {{- include "abp.selector" (dict "root" . "name" "sink") | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9102"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext: {{- include "abp.podSecurity" . | nindent 8 }}
+      # The sink flushes and commits on SIGTERM; give it time to do so.
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        {{- include "abp.waitForTopics" . | nindent 8 }}
+      containers:
+        - name: sink
+          image: {{ include "abp.image" (dict "root" . "name" "sink") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-brokers", "{{ include "abp.brokers" . }}", "-group", "{{ .Values.sink.group }}",
+                 "-out", "/data/events", "-metrics", ":9102"]
+          ports:
+            - { name: metrics, containerPort: 9102 }
+          readinessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext: {{- include "abp.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.sink.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: {{ .Release.Name }}-data }
+        - { name: tmp, emptyDir: {} }
