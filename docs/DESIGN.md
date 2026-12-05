@@ -1,6 +1,6 @@
 # abplatform design
 
-Status: updated in phase 1 (assignment service and SDK built to this spec). Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
+Status: updated in phase 2 (event pipeline and simulator built to this spec; §7, §8, §10 and the new §12 changed). Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
 
 ## 1. Goals and non-goals
 
@@ -121,7 +121,7 @@ MetricEvent   { event_id, ts, unit_id, unit_type, metric_name, value }
 ```
 
 - `event_id` is a UUID assigned when the event is created. Retries reuse it, so downstream dedupe by `event_id` removes transport duplicates.
-- `ts` (`google.protobuf.Timestamp`, UTC) is **event time** on the producing host. The sink adds the broker's log-append time as `ingest_ts`.
+- `ts` (`google.protobuf.Timestamp`, UTC) is **event time** on the producing host. The sink stores the Kafka record timestamp as `ingest_ts`. Topics use the default `CreateTime`, so this is the producer's send time (the SDK host's clock), not the broker's append time (DECISIONS.md D20).
 - Topics: `exposures.v1`, `metrics.v1`, keyed by `unit_id`, 6 partitions. Schema changes follow `buf breaking` (FILE level). An incompatible change means a new `.v2` topic.
 
 ## 8. Storage layout
@@ -132,11 +132,28 @@ data/metrics/date=YYYY-MM-DD/hour=HH/metrics.v1-<partition>-<startOffset>-<endOf
 data/late/{exposures,metrics}/date=.../hour=.../...parquet
 ```
 
-- `date` and `hour` come from **event time** (UTC).
-- Each file holds a contiguous offset range of one Kafka partition. It is written as `*.parquet.tmp`, fsynced, and atomically renamed. Offsets are committed **only after** the rename.
-  - If the sink crashes between rename and commit, it re-consumes the same offsets and rewrites a file with the **same name** (same partition, same start/end offsets), so there are no duplicate files.
-  - Readers only glob `*.parquet`, never `*.tmp`.
-- Duplicate *events* (producer retries) can still exist across files. Analysis dedupes by `event_id` (phase 2 confirms where dedupe happens).
+**Parquet schema** (zstd; timestamps are `TIMESTAMP(MICROS, UTC)`), defined once in [`sink/batch/rows.go`](../sink/batch/rows.go) and shared by the sink and the simulator's direct mode:
+
+```
+exposures: event_id, ts, unit_id, unit_type, experiment_id, layer_id, variant, config_version, ingest_ts, kafka_partition, kafka_offset
+metrics:   event_id, ts, unit_id, unit_type, metric_name, value, ingest_ts, kafka_partition, kafka_offset
+```
+
+**Placement** (`batch.Place`) depends only on the record, never on consumer state:
+- `date` and `hour` come from **event time** `ts` (UTC).
+- **Late:** `ingest_ts − ts > lateness` (default 48h) → `data/late/...` (same event-time date/hour), counted in `abp_sink_late_events_total`. Analysis does not read `late/`.
+- **Clock skew:** `ts − ingest_ts > 1h` (event from the future) → placed by `ingest_ts` and counted in `abp_sink_clock_skew_events_total`.
+- Because placement is a pure function of the record, replaying the same offsets always produces the same files (D20).
+
+**Flush and commit** ([`sink/consumer`](../sink/consumer/consumer.go)):
+- Each topic-partition is buffered by (late, date, hour). When the partition reaches 200k rows, about 32 MiB, or its oldest row is 30 s old, **every** bucket of that partition is written: one file per bucket, named by the bucket's first and last offset, written as `*.parquet.tmp`, fsynced, renamed, then the directory is fsynced. Only then is offset `last + 1` committed.
+- A file holds the rows of one bucket from a contiguous range of the partition's offsets. Rows of other buckets interleave in that range, so different buckets' files can have overlapping offset ranges, but never a shared (partition, offset).
+- **Crash between rename and commit:** on restart, the first record fetched for a partition reveals the committed offset C. Files of that partition with `start ≥ C` were renamed but not committed. The sink replays up to the largest `end` among them and flushes exactly there, without any other flush in between. This rewrites the **same file names with the same contents**, and any uncommitted file that was not regenerated is removed. Leftover `*.tmp` files are deleted. Tested with failpoints at each stage and by SIGKILLing the real binary (`sink/consumer`, `sink/cmd/sink` tests).
+- Readers only glob `*.parquet`, never `*.tmp`.
+- Undecodable records are produced synchronously to `deadletter.v1` (original key/value, headers `source_topic`, `source_partition`, `source_offset`, `error`) before their offset can be committed. They never stop the sink.
+- Revoked partitions are flushed and committed in the rebalance callback; lost partitions are dropped without commit.
+- **Duplicates:** the sink writes every Kafka record exactly once, but it does **not** dedupe by `event_id`. Producer retries and duplicate sends have distinct offsets and stay in the files. **Analysis dedupes by `event_id`** (D24). A duplicate always has the same `ts`, so it is in the same date partition as the original (unless one copy went to `late/`, which analysis ignores).
+- Metrics: `abp_sink_consumer_lag{topic,partition}`, `rows_written_total{topic,kind}`, `files_written_total`, `flush_duration_seconds`, `late_events_total`, `clock_skew_events_total`, `decode_errors_total`, `dead_lettered_total`, `replayed_flushes_total`, `tmp_files_removed_total`.
 
 ## 9. Analysis method
 
@@ -214,8 +231,9 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 | Config server down | SDK stream errors; `config_age_seconds` grows; server health check | SDKs keep evaluating on last-known-good snapshot; reconnect with jittered backoff. New SDK processes serve defaults (no exposures) until connected. Admin changes are unavailable, never half-applied (single transaction). |
 | Postgres down | admin API 5xx; server LISTEN connection drops | Config server keeps serving its in-memory snapshot. Publishes fail atomically. Analysis writes to `results` fail and Dagster retries. |
 | Kafka down | producer errors; `exposures_dropped` rises; sink consumer lag metric | SDK queue fills, then drops with counter (§6); evaluation unaffected. App metric emitters follow the same policy. Expected effect: fewer units, no bias. A drop-rate alert fires. |
-| Late events | sink compares event `ts` to watermark; `late_events` counter | Within the lateness window (48h) the event lands in its event-time partition, and the sensor re-materializes that date and later cumulative results (phase 5). Older events go to `data/late/` and are counted, not analyzed. |
-| Duplicate events | duplicate `event_id` rate (Dagster check) | Removed by `event_id` dedupe in analysis. A rate above threshold raises a warning, since it hints at a producer bug. |
+| Late events | sink compares event `ts` to the record's `ingest_ts`; `late_events` counter | Within the lateness window (48h) the event lands in its event-time partition, and the sensor re-materializes that date and later cumulative results (phase 5). Older events go to `data/late/` and are counted, not analyzed. |
+| Duplicate events | duplicate `event_id` rate (Dagster check) | The sink keeps them (each Kafka record written once). Removed by `event_id` dedupe in analysis. A rate above threshold raises a warning, since it hints at a producer bug. |
+| Undecodable record | `decode_errors_total`, `dead_lettered_total` | Produced to `deadletter.v1` with its source position and the error, then skipped. The sink keeps running. |
 | Partially written partition | `.tmp` files left behind; Dagster freshness check | Only renamed `*.parquet` files are visible. A crash before rename leaves a `.tmp` that is overwritten on retry and cleaned up on start. Analysis for hour H runs only after the watermark passes H plus a grace period. |
 | Clock skew on producers | `|ts − ingest_ts|` distribution; `clock_skew_events` counter | If event `ts` is more than 1h ahead of `ingest_ts` (an event from the future), the sink partitions by `ingest_ts` instead and counts it. Events too far in the past are handled as late events (row above). Analysis uses first exposure *per unit*, so small skew only shifts boundaries by seconds. |
 | Unit in two variants | count from the exposure table | Excluded and reported (§9). Above 0.1%, flagged. |
@@ -233,3 +251,14 @@ A simulator with known ground truth produces sufficient statistics directly (fas
 6. **End-to-end consistency:** real pipeline vs fast path, same seed.
 
 If a check fails, the bug gets fixed, not the test tuned, and the bug is recorded in DECISIONS.md.
+
+## 12. Simulator (phase 2)
+
+The simulator ([`simulator/`](../simulator/)) produces traffic with **known ground truth**, for the pipeline and for the validation suite (§11).
+
+- **Users** (defaults shown): propensity `λ ~ LogNormal(−σ²/2, σ)` (mean 1) drives session rate before and during the experiment, so pre-period metrics predict outcomes (CUPED). 60% of users arrive during the 14-day pre-period, the rest during the experiment; new users are first exposed on arrival, pre-period users at their first visit after the start (`Exponential(rate λ·sessions_per_day)`).
+- **Metrics:** sessions (Poisson process), impressions per session (Poisson), clicks (Binomial over impressions, per-user CTR from a Beta), revenue (3% purchase probability, lognormal amount: many zeros, heavy tail), latency_ms per session (lognormal).
+- **Effects** are configured per (experiment, variant, component), relative or absolute: session rate, impressions per session, clicks per impression (CTR), revenue per session, latency per session. All are multiplicative and apply from the unit's first exposure, so every unit's `E[Y | variant]` is known in closed form. `ground_truth.json` reports the **exact** effect on every unit-level sum and on the ratios CTR and latency per session, over each experiment's exposed units (D23).
+- **Assignment** uses the real Go evaluator through `sdk/go/cmd/assign` (D21).
+- **Faults** (all seeded): `--drop-treatment-exposures` (drop non-control exposures), `--duplicate-rate` (same `event_id` delivered twice, up to 60 s apart), `--late-rate` (ingest delay `U(0, 2 × lateness)`, so about half of them land in `late/`), `--cross-variant-units` (an extra exposure in another variant, later in the window).
+- **Output:** events go to `sink/cmd/emit` as tab-separated lines. It encodes the real Protobuf events and either produces them to Kafka with record timestamp = simulated arrival time, or writes Parquet directly through the sink's own `batch` package (D22). Both write identical schema and placement; `sink/cmd/pqcheck` verifies either tree against `ground_truth.json`.

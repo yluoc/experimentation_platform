@@ -5,7 +5,9 @@ description = "Experimentation platform: traffic simulator, analysis engine, orc
 requires-python = ">=3.11"
 # Runtime dependencies are added in the phase that first needs them
 # (numpy/scipy/xxhash/pyspark/dagster); see docs/PROGRESS.md.
-dependencies = []
+dependencies = [
+    "numpy>=2.4.6",
+]
 
 [dependency-groups]
 dev = [

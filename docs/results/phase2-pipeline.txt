@@ -1,0 +1,32 @@
+# Phase 2 pipeline measurements, produced by: make bench-pipeline
+# date: 2026-12-05T02:51:45Z  commit: 3e9129f-dirty
+# go version go1.27.4 linux/amd64
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Redpanda in Docker (--smp=1 --memory=1G), single node
+# filesystems: /tmp (pipebench output) ext4, repo (e2e/direct output) ext4
+
+$ bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s
+# sink: 6-partition topics, -max-rows 200000 -max-bytes 32MiB, zstd Parquet, fsync file+dir, commit after rename
+throughput run 1: produced 2000000 events in 1.68s (1189592 events/s producer); sink wrote 2000000 rows in 18 files (18 flushes) in 2.56s = 780851 events/s
+throughput run 2: produced 2000000 events in 1.69s (1185479 events/s producer); sink wrote 2000000 rows in 18 files (18 flushes) in 2.57s = 779354 events/s
+throughput run 3: produced 2000000 events in 1.69s (1182442 events/s producer); sink wrote 2000000 rows in 18 files (18 flushes) in 2.53s = 788999 events/s
+latency: 599800 events at 20000/s for 30s, sink -max-age 1s: produce->visible p50 657 ms, p90 1117 ms, p99 1251 ms, max 1369 ms (324 files)
+
+$ make simulate-e2e   # e2e.toml: 90k users, 28 days of history replayed through Kafka
+simulator: 3967375 events generated in 2.02s; emit -mode kafka: 9.02s = 440064 events/s
+sink: 3967375 rows (19904 late) in 11897 files, 40 flushes, active 125.28s = 31667 events/s
+pqcheck: OK
+  exposures.v1: on_time_rows=177553 late_rows=858 files=2686 duplicate_offsets=0 duplicate_event_ids=1691 misplaced_rows=0
+  metrics.v1: on_time_rows=3769918 late_rows=19046 files=9211 duplicate_offsets=0 duplicate_event_ids=37250 misplaced_rows=0
+
+$ make simulate   # same config, Parquet written directly (no Kafka, no fsync)
+simulator: 3967375 events generated in 1.94s; emit -mode parquet: 16.56s = 239611 events/s, 11549 files
+pqcheck: OK
+  exposures.v1: on_time_rows=177553 late_rows=858 files=2625 duplicate_offsets=0 duplicate_event_ids=1691 misplaced_rows=0
+  metrics.v1: on_time_rows=3769918 late_rows=19046 files=8924 duplicate_offsets=0 duplicate_event_ids=37250 misplaced_rows=0
+
+$ make simulate SIM_FLAGS=--fsync   # same, but fsync every file and directory like the sink does
+simulator: 3967375 events generated in 2.10s; emit -mode parquet: 130.00s = 30519 events/s, 11549 files
+pqcheck: OK
+  exposures.v1: on_time_rows=177553 late_rows=858 files=2625 duplicate_offsets=0 duplicate_event_ids=1691 misplaced_rows=0
+  metrics.v1: on_time_rows=3769918 late_rows=19046 files=8924 duplicate_offsets=0 duplicate_event_ids=37250 misplaced_rows=0

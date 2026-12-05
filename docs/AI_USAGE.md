@@ -25,3 +25,17 @@ All phase 1 code was written by Claude Code. The checks below were written to ca
 | Store, admin API, config stream, SDK client | Integration tests on real Postgres 16 and Redpanda (`make test-integration`), all under `-race`. A data race found by `-race` was in test code (server pointer swapped while gRPC's dialer read it) and was fixed with `atomic.Pointer`. |
 | Benchmark numbers | Produced only by `make bench`; raw output in `docs/results/phase1-bench.txt`. The summary table in PROGRESS.md was transcribed from that file (medians of 5). |
 | Review notes | Two AI bugs were caught on self-review before any test run: an unbounded `grpc.Server.GracefulStop` that would hang shutdown with connected SDKs, and a semver parser that accepted `"1."`. Both fixed; the second has a test case. |
+
+## Phase 2: event pipeline and simulator
+
+All phase 2 code was written by Claude Code. As in phase 1, the checks were designed to catch AI mistakes, and none of them reuse the code under test as its own oracle.
+
+| Artifact | How it was verified |
+|---|---|
+| Sink delivery protocol (`sink/consumer`, `sink/batch`) | Integration tests on real Redpanda: crash failpoints at three stages, plus SIGKILL of the real binary. Each is followed by a restart and a full scan proving every produced (partition, offset) appears exactly once. The record set comes from the producer's acknowledgements, not from the sink. Placement and naming are unit-tested, and a rewrite is checked to be byte-identical. |
+| Recovery design | The first design, deleting uncommitted files on restart, would not meet the brief's "same file name" requirement when age-based flush points differ between runs. The AI reasoned this out before writing code and switched to deterministic placement plus replay to the same cut (D20). The after-rename failpoint test confirms a replay happens and no file is replaced by a differently named one. |
+| `pqcheck` / `datacheck` | Compares Parquet with counts the simulator computed independently (events delivered, late beyond window, duplicates), and with the sink's own counters. Exercised on both the Kafka path and the direct path. |
+| Simulator model and ground truth | Two independent checks of the closed-form truth: (1) end-to-end lift recovery from the generated events for 28 (experiment, variant, metric) cells; (2) per-unit calibration against closed-form expectations (≈0.25% resolution on sessions). A suspicious +2.4σ on sessions for one seed was investigated across 8 seeds before choosing the test criterion: z ranged from −2.25 to +2.37 and centered at 0, so it was noise and the tolerance was not loosened to hide it. The AI's first draft of that test also had a fixed 1% bias bound, which is statistically impossible for revenue at this sample size (SE ≈ 2%); it was replaced by the z criterion with the resolution documented. |
+| Assignment via Go CLI | The CLI passes all 400 golden full-evaluation cases. A Python test recomputes 15,000 assignments from the spec with `xxhash` independently of both the Go code and the CLI. |
+| Benchmark numbers | Produced only by `make bench-pipeline`; raw output in `docs/results/phase2-pipeline.txt`. The first draft of the throughput window included a 3 s idle wait and understated throughput. That was fixed (`consumer.Tracker`) before any number was recorded. The claim that fsync dominates the replay was first only a hypothesis, so a measured fsync-on vs fsync-off run was added to the benchmark before the claim went into PROGRESS.md. |
+

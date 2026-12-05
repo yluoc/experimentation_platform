@@ -98,12 +98,73 @@ vectors: ## Regenerate golden test vectors in testdata/ (Python reference implem
 vectors-check: vectors ## Fail if committed golden vectors differ from a fresh generation
 	git diff --exit-code -- testdata
 
+# ---- phase 2: event pipeline and simulator ----
+
+.PHONY: bins
+bins: ## Build Go helper binaries into bin/ (assign, emit, pqcheck, sink, pipebench)
+	@mkdir -p bin
+	go build -o bin/assign ./sdk/go/cmd/assign
+	go build -o bin/emit ./sink/cmd/emit
+	go build -o bin/pqcheck ./sink/cmd/pqcheck
+	go build -o bin/sink ./sink/cmd/sink
+	go build -o bin/pipebench ./sink/cmd/pipebench
+
+.PHONY: topics
+topics: ## Create Kafka topics exposures.v1, metrics.v1 (6 partitions) and deadletter.v1 (needs `make up`)
+	deploy/topics.sh
+
+.PHONY: run-sink
+run-sink: bins ## Run the Kafka -> Parquet sink into data/ (metrics on :9102)
+	bin/sink -out data
+
+SIM_CONFIG ?= simulator/configs/e2e.toml
+FAST_RUN   := data/runs/fast
+
+.PHONY: simulate
+simulate: bins ## Simulator fast path: Parquet written directly (no Kafka) to data/runs/fast/data, then verified
+	rm -rf -- $(FAST_RUN)
+	uv run python -m simulator --config $(SIM_CONFIG) --mode parquet --out $(FAST_RUN) $(SIM_FLAGS)
+	bin/pqcheck -data $(FAST_RUN)/data -ground-truth $(FAST_RUN)/ground_truth.json > $(FAST_RUN)/pqcheck.json
+	@echo "pqcheck OK ($(FAST_RUN)/pqcheck.json)"
+
+.PHONY: simulate-e2e
+simulate-e2e: bins ## Simulator -> Kafka -> sink -> Parquet in data/e2e, verified against ground truth (needs `make up`)
+	CONFIG=$(SIM_CONFIG) deploy/simulate-e2e.sh
+
+PIPE_OUT := docs/results/phase2-pipeline.txt
+
+.PHONY: bench-pipeline
+bench-pipeline: bins ## Sink throughput + produce->Parquet latency + e2e/direct runs -> docs/results/phase2-pipeline.txt (needs `make up`)
+	@mkdir -p docs/results
+	@{ echo "# Phase 2 pipeline measurements, produced by: make bench-pipeline"; \
+	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
+	   echo "# $$(go version)"; \
+	   echo "# cpu: $$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')  logical cpus: $$(nproc)"; \
+	   echo "# os: $$(uname -sr); Redpanda in Docker (--smp=1 --memory=1G), single node"; \
+	   echo "# filesystems: /tmp (pipebench output) $$(df -T /tmp | tail -1 | awk '{print $$2}'), repo (e2e/direct output) $$(df -T . | tail -1 | awk '{print $$2}')"; \
+	   echo; } > $(PIPE_OUT)
+	@echo '$$ bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s' | tee -a $(PIPE_OUT)
+	bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s | tee -a $(PIPE_OUT)
+	@echo | tee -a $(PIPE_OUT)
+	@echo '$$ make simulate-e2e   # e2e.toml: 90k users, 28 days of history replayed through Kafka' | tee -a $(PIPE_OUT)
+	$(MAKE) --no-print-directory simulate-e2e
+	@uv run python deploy/summarize_run.py data/runs/e2e | tee -a $(PIPE_OUT)
+	@echo | tee -a $(PIPE_OUT)
+	@echo '$$ make simulate   # same config, Parquet written directly (no Kafka, no fsync)' | tee -a $(PIPE_OUT)
+	$(MAKE) --no-print-directory simulate
+	@uv run python deploy/summarize_run.py $(FAST_RUN) | tee -a $(PIPE_OUT)
+	@echo | tee -a $(PIPE_OUT)
+	@echo '$$ make simulate SIM_FLAGS=--fsync   # same, but fsync every file and directory like the sink does' | tee -a $(PIPE_OUT)
+	$(MAKE) --no-print-directory simulate SIM_FLAGS=--fsync
+	@uv run python deploy/summarize_run.py $(FAST_RUN) | tee -a $(PIPE_OUT)
+	@echo "wrote $(PIPE_OUT)"
+
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
 	DATABASE_URL=$(TEST_DATABASE_URL) go run ./assignment/cmd/assignment
 
 .PHONY: test-py
-test-py:
+test-py: bins
 	uv run pytest
 
 .PHONY: lint

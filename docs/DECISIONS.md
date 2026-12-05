@@ -125,3 +125,64 @@ Each entry: context → options → decision → consequence. Newest last.
 - **Decision:** `testdata/gen_vectors.py` implements bucketing and full evaluation directly from DESIGN.md §4, not translated from the Go code. It writes 1,000 `(salt, unit_id) -> bucket` cases, including empty strings, Unicode, and IDs longer than the 256-byte stack buffer, plus 400 full-evaluation cases with layers, holdouts and nested targeting. `make vectors-check` (in CI) fails if a regeneration changes the file.
 - **Consequence:** a bug would have to be made identically in both languages to slip through.
 
+## D20. Sink: commit after rename, placement from the record only, replay to the same cut (phase 2)
+
+- **Context:** the sink must not lose or duplicate rows across crashes, and the brief asks that a crash between rename and commit rewrite the *same* file. Two things can make a replay differ from the original run: (1) placement that depends on consumer state, such as a watermark built from earlier records, and (2) flush points chosen by wall-clock time (the age trigger).
+- **Options:** (a) Kafka transactions plus a transactional file commit protocol; (b) on restart, delete every uncommitted file and rewrite with whatever cut the new run picks; (c) make placement a pure function of the record, and on restart replay to exactly the previous cut.
+- **Decision:** (c), with parts of (b) as a safety net.
+  - **Lateness and skew are judged against the record's own timestamp** (`ingest_ts` = Kafka `CreateTime`), not a consumer watermark: late iff `ingest_ts − ts > 48h`; skewed iff `ts − ingest_ts > 1h`. A replay therefore places every row exactly as before.
+  - A flush always writes **all** buckets of the partition and then commits `last + 1`, so each committed offset is a clean cut.
+  - On the first record after assignment (whose offset is the committed offset C), the sink lists the partition's files with `start ≥ C`. Those were renamed but never committed. It replays to the largest `end` among them, flushing there and nowhere earlier (age flushes are suspended for the partition until then). This regenerates the same names with byte-identical contents (`TestRewriteIsIdentical`). Any uncommitted file not regenerated is deleted, and `.tmp` leftovers are removed.
+  - A commit failure is fatal (the process exits). So at most one uncommitted flush per partition can exist, and the "largest end" rule is unambiguous.
+- **Consequence:**
+  - **At-least-once delivery with idempotent files.** Every record (partition, offset) appears in exactly one file, including after SIGKILL mid-stream (`TestSIGKILLMidStream`) and failpoints before rename, between renames of one flush, after rename and after commit (`TestCrashRestart`).
+  - The cost of judging lateness against `CreateTime` is trusting producer clocks for ingest time as well as event time. The clock-skew rule caps events from the future. The alternative, broker `LogAppendTime`, would make every replayed historical event "late".
+  - Replaying weeks of simulated history with past record timestamps requires `retention.ms=-1` on the topics. Otherwise Redpanda's default 7-day time-based retention could delete those segments before the sink reads them. `make topics` sets it.
+  - Recovery walks the topic's whole data tree once per assigned partition. That is fine locally; a production sink would keep a manifest of uncommitted files.
+
+## D21. Simulator assignment through the real Go evaluator (phase 2)
+
+- **Context:** the simulator must assign units exactly as the SDK does. Options from the brief: a small Go CLI over stdin/stdout, or the golden-vector-tested Python port.
+- **Options:** (a) `sdk/go/cmd/assign`: the simulator writes a ConfigSnapshot and pipes unit IDs through `eval.Compile` + `Snapshot.Evaluate`; (b) a full Python port of the evaluator, checked against `testdata/bucketing_vectors.json`.
+- **Decision:** (a).
+- **Consequence:**
+  - There is no second implementation to keep in sync. Simulated assignments *are* SDK assignments for the same snapshot, and the snapshot passes the same compiler the assignment service uses before publishing.
+  - Cost: about 1 s per 100k units of JSON over a pipe, which is negligible next to event generation. The simulator needs a Go toolchain or prebuilt `bin/assign` (`make bins`).
+  - Checks: the CLI runs all 400 golden full-evaluation cases (`sdk/go/cmd/assign`), and a Python test recomputes 15,000 (unit, experiment) assignments from the spec with `xxhash` and matches every one.
+  - Phase 4's fast path can still call the same CLI once per run.
+
+## D22. Simulator output goes through a Go helper that reuses the sink's writer (phase 2)
+
+- **Context:** the simulator must produce Protobuf to Kafka (e2e) and write Parquet directly (fast path), with the same schema. In Python that needs three packages that are not in the brief's stack: a Kafka client, the protobuf runtime plus codegen, and pyarrow.
+- **Options:** (a) add those Python dependencies and write a second Parquet schema in Python; (b) the Python simulator streams tab-separated events to `sink/cmd/emit`, which encodes the real Protobuf messages and either produces them (franz-go) or feeds them through the sink's own `batch` package.
+- **Decision:** (b).
+- **Consequence:**
+  - **No new Python dependencies**; numpy is the only runtime dependency. Schema, placement and file naming are identical in both modes by construction (same code), and `pqcheck` verifies both trees against ground truth.
+  - Direct mode assigns partitions with franz-go's own key partitioner (Kafka murmur2) and sequential offsets, so the layout matches a Kafka run.
+  - Direct mode skips fsync, because its output is regenerable from the seed. Measured on this machine, fsync is the dominant cost of writing many small hourly files: 16.6 s without vs 130.0 s with fsync for the same 11,549 files (`docs/results/phase2-pipeline.txt`).
+
+## D23. Simulator effect model: multiplicative per component, exact ground truth (phase 2)
+
+- **Context:** validation (phase 4) needs the *true* effect on what analysis estimates: unit-level sums from first exposure, and ratios of sums. A per-session parameter is not the same thing, for example when sessions also change.
+- **Options:** (a) configure effects on the analyzed metrics and back-solve per-session parameters; (b) configure per-component multiplicative effects and compute every metric's true effect from closed-form expectations.
+- **Decision:** (b).
+  - Components: session rate, impressions per session, clicks per impression (CTR), revenue per session, latency per session.
+  - Factors from different experiments multiply, and apply from the unit's first exposure.
+  - Absolute effects are converted to factors using the control-arm value over the exposed units (iterated to a fixed point when several experiments use absolute effects).
+  - **Exposure happens at a "visit" (flag evaluation), not at a session.** The post-exposure session process is then Poisson with the treated rate. Counting the exposure as a session would add one untreated session to every unit and dilute the configured effect.
+  - `ground_truth.json` reports, per experiment and variant, `E[Y]` under each arm over the experiment's exposed units: the relative and absolute effect on every sum metric and on CTR and latency per session.
+- **Consequence:**
+  - Truth is exact, not Monte-Carlo, so phase 4's bias and coverage checks compare against the real estimand.
+  - Effects compose: +10% sessions and +20% revenue per session gives +32% revenue per unit, and ground truth says so.
+  - Checked by `test_generator_matches_closed_form_expectations`: every (experiment, variant, metric) cell's mean residual against its closed-form expectation is within 5 standard errors. One SE is about 0.25% of the mean for sessions and 2% for revenue. The lift test checks the same effects end to end.
+
+## D24. Duplicate events are removed in analysis, not in the sink (phase 2)
+
+- **Context:** duplicates have two sources. (1) The sink's own replays are already prevented: every (partition, offset) lands in exactly one file (D20). (2) Producers send the same event twice (retries, at-least-once SDK queues), with distinct offsets and the same `event_id`.
+- **Options:** (a) the sink keeps a persistent `event_id` index and drops repeats; (b) analysis dedupes by `event_id` when it reads a date.
+- **Decision:** (b).
+- **Consequence:**
+  - The sink stays stateless beyond its buffers, and its files are a faithful log of what was produced.
+  - Analysis needs no cross-day state for this: a duplicate has the same `ts`, so it lands in the same date and hour partition as the original. The exception is when one copy arrives more than 48h late; it goes to `late/`, which analysis does not read.
+  - The duplicate rate stays measurable, which is a data-quality signal (DESIGN.md §10).
+  - Measured in `make simulate-e2e`: 1,691 exposure and 37,250 metric duplicates injected; exactly that many repeated `event_id`s in the Parquet output, and zero repeated (partition, offset).

@@ -75,10 +75,96 @@ curl -s -XPOST localhost:8090/experiments/1/ramp -d '{"allocation":[{"start":0,"
 - `cmd/assignment` has no tests of its own (wiring only); the e2e tests run the same wiring in-process.
 - The admin API has no auth (non-goal); callers set `X-Actor`.
 
+## Phase 2: event pipeline and simulator (done)
+
+### What's done
+- **Topics** (`make topics`, `deploy/topics.sh`): `exposures.v1` and `metrics.v1` (6 partitions, keyed by `unit_id`) and `deadletter.v1`, all with `retention.ms=-1` (D20).
+- **Sink** `sink/` (Go, franz-go consumer group, parquet-go):
+  - Buffers per partition by (late, event date, event hour) and flushes on 200k rows, ~32 MiB or 30 s.
+  - Writes `topic-partition-start-end.parquet` via tmp → fsync → rename → dir fsync, and commits only after the rename.
+  - Lateness (48h) and clock skew (1h) are judged against the record timestamp, so placement is deterministic. After a crash it replays to the same cut and rewrites the same files (D20).
+  - Bad records go to `deadletter.v1`. Prometheus metrics on `:9102`.
+  - Packages: `batch` (schema, placement, buffers, atomic writes), `consumer` (loop, recovery, metrics), `datacheck` (scans a data tree). Commands: `cmd/sink`, `cmd/emit` (simulator output), `cmd/pqcheck` (verifies a tree against ground truth), `cmd/pipebench`.
+- **Simulator** `simulator/` (Python + numpy):
+  - TOML config: users, days, pre-period, layers and experiments, splits, and true effects per (experiment, variant, component), relative or absolute.
+  - Lognormal user propensity drives pre-period and in-experiment behavior. Users arrive over both periods.
+  - Metrics: sessions, impressions, clicks (CTR), revenue (heavy-tailed, mostly zeros), latency_ms.
+  - Exact ground truth from closed-form expectations (D23).
+  - Assignment through the real Go evaluator (`sdk/go/cmd/assign`, D21).
+  - Fault flags: `--drop-treatment-exposures`, `--duplicate-rate`, `--late-rate`, `--cross-variant-units`.
+  - Output to Kafka or directly to Parquet, both through `sink/cmd/emit` (D22).
+  - Every run writes `ground_truth.json`, `snapshot.json` and `emit_summary.json`.
+- **Dedupe decision (D24):** the sink writes every Kafka record exactly once and does **not** dedupe by `event_id`. Analysis dedupes by `event_id`.
+- **New decisions:** D20–D24. **New dependencies:** `numpy` (Python runtime; in the stack), `parquet-go` v0.33.0 (in the stack). No Python Kafka, protobuf or pyarrow packages.
+
+### Test results (all pass)
+- **Crash/restart** (`make test-integration`, real Redpanda, `-race`):
+  - Failpoints at before-rename (mid-flush: some files of the flush renamed, one only `.tmp`), after-rename (all renamed, uncommitted) and after-commit, each followed by a restart. Every produced (partition, offset) appears exactly once; no `.tmp`, duplicate or misplaced rows. The after-rename case forced a replay, and no file from the crashed run was replaced by a differently named one.
+  - `TestSIGKILLMidStream` builds the real binary, SIGKILLs it after 20 files, and restarts it. The recorded run replayed 2 uncommitted files to the same cut, and the final tree held all 60,000 records exactly once.
+  - `TestSinkWritesEveryRecordOnce`: late rows land under `late/` and equal the late counter; bad records equal the decode-error counter and arrive in the DLQ with source headers.
+- **Simulator** (`uv run pytest`, 20 tests in `simulator/tests/test_simulator.py`):
+  - Same seed gives an identical SHA-256 of the full event stream and ground truth; a different seed differs.
+  - 15,000 assignments match an independent `xxhash` evaluation. Layers are exclusive, and splits match their weights (chi-square).
+  - Effects: 28 (experiment, variant, metric) lifts recovered within 4.5 SE, and every cell's closed-form calibration within 5 SE.
+  - Pre/post session correlation > 0.4.
+  - Fault counts and rates match their configured values.
+  - The direct-Parquet CLI output passes `pqcheck`.
+- **`make simulate-e2e`** (90k users, 14 + 14 days, 1% duplicates, 1% late):
+  - 3,967,375 events went simulator → Redpanda → sink → Parquet.
+  - `pqcheck` OK: rows per topic equal events delivered. Late rows (858 exposures, 19,046 metrics) equal the simulator's late-beyond-window counts and the sink's late counter. Repeated `event_id`s (1,691 and 37,250) equal injected duplicates. Zero repeated offsets, zero misplaced rows, no `.tmp` files.
+
+### Throughput and latency
+Raw output: [`docs/results/phase2-pipeline.txt`](results/phase2-pipeline.txt), from `make bench-pipeline` (same machine as phase 1; Redpanda in Docker with `--smp=1 --memory=1G`; ext4 on WSL2).
+
+| Measurement | Result |
+|---|---|
+| Sink throughput, 2M synthetic events (event times within one hour), 6+6 partitions | 780,851 / 779,354 / 788,999 events/s (3 runs; median 780,851) |
+| Producer (franz-go, lz4, acks=all) feeding those runs | ≈1.18M events/s |
+| Produce → visible in Parquet, 20k events/s for 30 s, `-max-age 1s` | p50 657 ms, p90 1,117 ms, p99 1,251 ms, max 1,369 ms |
+| `make simulate-e2e`: replay of 28 days of history, sink | 3,967,375 rows in 11,897 files, 125.3 s active = 31,667 events/s |
+| `make simulate-e2e`: simulator → Kafka (`emit -mode kafka`) | 9.0 s = 440,064 events/s (generation itself 2.0 s) |
+| `make simulate` (direct Parquet, no fsync) | 16.6 s = 239,611 events/s, 11,549 files |
+| `make simulate SIM_FLAGS=--fsync` (direct, fsync like the sink) | 130.0 s = 30,519 events/s, same 11,549 files |
+
+Notes on the numbers:
+- The two sink figures differ by 25× because of **file count, not row count**. A 28-day replay spreads each partition flush over hundreds of event-time hours, so it writes about 12k small files, each fsynced along with its directory. The direct-mode pair shows fsync accounts for 113 s of 130 s on this disk (≈10 ms per file), and the sink's 125 s replay matches that rate. Steady-state streaming, where events are about "now", writes a few files per flush and runs at about 780k events/s. Parallel fsync within a flush is the obvious improvement; it hasn't been tried.
+- Latency is dominated by `-max-age` by design (rows wait up to 1 s for their partition's buffer to age, plus the 250 ms poll). It's a tunable trade between freshness and file count, not a pipeline floor.
+- Throughput windows run from the first row buffered to the last file renamed (`consumer.Tracker`). They exclude the consumer-group join and the idle wait before the final flush.
+
+### How to run it
+```bash
+export PATH=$HOME/.local/opt/go/bin:$HOME/go/bin:$PATH
+make up && make topics
+make test                 # unit tests (+ simulator tests; builds bin/ helpers)
+make test-integration     # + Redpanda crash/restart, SIGKILL and DLQ tests
+make simulate-e2e         # ~4M events through Kafka into data/e2e, verified against ground truth
+make simulate             # fast path: Parquet written directly to data/runs/fast/data, verified
+make bench-pipeline       # rewrites docs/results/phase2-pipeline.txt (~6 min)
+
+# simulator directly (both modes; faults are flags)
+uv run python -m simulator --config simulator/configs/e2e.toml --mode parquet --out data/runs/x \
+    --seed 1 --users 20000 --drop-treatment-exposures 0.02 --duplicate-rate 0.01 \
+    --late-rate 0.01 --cross-variant-units 0.001
+uv run python -m simulator --config simulator/configs/e2e.toml --mode kafka --out data/runs/y   # sink must be running
+bin/pqcheck -data data/runs/x/data -ground-truth data/runs/x/ground_truth.json
+make run-sink             # the sink into data/, metrics on :9102
+```
+
+### What's left / known issues
+- The sink's per-file fsync makes historical replays slow (≈30k events/s here). Fixes: parallel file writes within a flush, or larger buckets for old data. Neither has been tried.
+- Recovery walks the topic's whole data tree once per assigned partition. A production sink would keep a manifest.
+- If a partition's records up to the forced-cut offset were deleted by retention before a restart, the replay could not reproduce the old cut. With `retention.ms=-1` this can't happen locally.
+- `rows_written_total` counts rows again when a replay rewrites a file. It is a work counter, not a count of distinct rows; `pqcheck` is the source of truth.
+- The sink's late counter is per processing: after a crash replay it can exceed the number of rows under `late/`. The e2e check runs without crashes.
+- Clock-skew placement is unit-tested (`TestPlace`), but the simulator doesn't inject skewed events.
+- The simulator runs every experiment over the same window (one start date). Targeting and holdouts aren't simulated, though the evaluator supports them.
+- Python's assignment step pipes JSON through the Go CLI: about 1 s per 100k users.
+
 ## Notes for later
-- **Phase 2:** the simulator must assign units the same way. Either call a Go CLI or port the evaluator to Python; `testdata/gen_vectors.py` already contains a reference evaluator for layers, holdouts and EQ/IN/NUM_GTE targeting, and the golden vectors can check a full port.
-- **Phase 2:** Python needs Protobuf codegen if the simulator produces Protobuf to Kafka (`buf.build/protocolbuffers/python` remote plugin or `grpcio-tools`). That's an extra dependency, so ask first.
-- **Phase 2:** the exposure topic name `exposures.v1` is the default in `sdk/go/kafkasink`; `make topics` should create it with 6 partitions.
+- **Phase 3:** read only `data/{exposures,metrics}/date=*/hour=*/*.parquet` (never `late/`, never `*.tmp`). Dedupe by `event_id` (D24). Timestamps are Parquet `TIMESTAMP(MICROS, UTC)`, written by parquet-go v0.33; Spark 3.5 reading them hasn't been checked yet.
+- **Phase 3/4:** `ground_truth.json` → `experiments[].true_effects[variant][metric]` has `relative`, `absolute`, `control_mean` and `variant_mean` for sessions, impressions, clicks, revenue, latency_ms, ctr and latency_per_session. Pre-period data starts `pre_days` before `experiment_start` (D9 window).
+- **Phase 4:** for thousands of runs, call `simulator.simulate.simulate()` in-process and aggregate the event arrays directly (no Parquet). The e2e consistency check (§11.6) can compare that with Spark on `make simulate` output from the same seed.
+- **Phase 5:** the sink's watermark for "hour H is complete" isn't implemented. Freshness can use `abp_sink_consumer_lag` plus the newest `ingest_ts` per hour.
 - **Phase 3:** PySpark 3.5 officially supports Java 8/11/17. This machine has OpenJDK 21. Check compatibility or install JDK 17.
 - **Phase 6:** Node.js isn't installed on this machine. The results API can reuse the `store` error-mapping pattern in `assignment/admin`.
 - **Phase 7:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10). Dockerfile for `cmd/assignment`.
