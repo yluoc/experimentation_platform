@@ -1,17 +1,15 @@
 """Fixtures for the orchestration tests: small simulated runs, one per fault,
-a webhook stub and a migrated Postgres database."""
+and a webhook stub. pg_url (a migrated Postgres database) is in the root
+conftest.py."""
 
 from __future__ import annotations
 
-import os
-import subprocess
 import threading
-import uuid
 from pathlib import Path
 
 import pytest
 
-from orchestration.testing import FAULTS, REPO, simulate
+from orchestration.testing import FAULTS, simulate
 from orchestration.webhook import make_server
 
 
@@ -38,31 +36,3 @@ def webhook(tmp_path):
     t.start()
     yield f"http://127.0.0.1:{srv.server_address[1]}/", out
     srv.shutdown()
-
-
-@pytest.fixture
-def pg_url():
-    """A fresh database with every migration applied; skipped without Postgres."""
-    base = os.environ.get("ABP_TEST_DATABASE_URL")
-    if not base:
-        pytest.skip("needs Postgres (make up; ABP_TEST_DATABASE_URL)")
-    name = f"abp_orch_test_{uuid.uuid4().hex[:8]}"
-
-    def psql(url, *args):
-        return subprocess.run(
-            ["psql", url, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", *args],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-
-    psql(base, "-c", f"CREATE DATABASE {name}")
-    url = base.rsplit("/", 1)[0] + "/" + name
-    try:
-        migrations = sorted((REPO / "assignment" / "migrations").glob("*.sql"))
-        assert len(migrations) >= 3, REPO
-        for f in migrations:
-            psql(url, "-f", str(f))
-        yield url
-    finally:
-        psql(base, "-c", f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")

@@ -117,13 +117,19 @@ def inject_faults(cfg: SimConfig, ids, u: Users, ex: Exposures, rng_x, rng_drop)
             variant=np.concatenate([ex.variant, other.astype(ex.variant.dtype)]),
             t=np.concatenate([ex.t, t_extra]),
         )
-    if f.drop_treatment_exposures > 0:
+    # P(drop) per experiment: its own override, else the global rate.
+    by_key = {e.key: e.drop_treatment_exposures for e in cfg.experiments}
+    rate = np.array(
+        [f.drop_treatment_exposures if by_key[x.key] is None else by_key[x.key] for x in ids]
+    )
+    if (rate > 0).any():
         control = np.array([x.control for x in ids])[ex.exp]
         treat = ex.variant != control
-        p = np.full(len(ex.user), f.drop_treatment_exposures)
+        p = rate[ex.exp]
         if f.drop_mode == "light_users" and treat.any():
+            # Normalised over all treatment exposures (one rate: the mean is that rate).
             w = 1.0 / u.lam[ex.user]
-            p = np.minimum(f.drop_treatment_exposures * w / w[treat].mean(), 1.0)
+            p = np.minimum(p * w / w[treat].mean(), 1.0)
         drop = treat & (rng_drop.random(len(ex.user)) < p)
         for k in ex.exp[drop]:
             gt[ids[k].key]["dropped_exposures"] += 1

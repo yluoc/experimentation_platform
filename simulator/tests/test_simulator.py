@@ -327,6 +327,26 @@ def test_faults_counts(tmp_path):
         assert abs(dropped / n - 0.1) < 5 * np.sqrt(0.09 / n)
 
 
+def test_per_experiment_drop_rate(tmp_path):
+    cfg = base_config(users=20_000)
+    cfg["experiments"][1]["drop_treatment_exposures"] = 0.2  # only "b" has the logging bug
+    gt = simulate(from_dict(cfg), tmp_path).ground_truth
+    by_key = {e["key"]: e for e in gt["experiments"]}
+    assert by_key["a"]["dropped_exposures"] == 0 and by_key["c"]["dropped_exposures"] == 0
+    b = by_key["b"]
+    n = sum(v for k, v in b["exposed_units"].items() if k != b["control"])
+    assert abs(b["dropped_exposures"] / n - 0.2) < 5 * np.sqrt(0.16 / n)
+    # A per-experiment rate overrides the global one, including 0.
+    cfg["faults"] = {"drop_treatment_exposures": 0.1}
+    cfg["experiments"][1]["drop_treatment_exposures"] = 0.0
+    gt = simulate(from_dict(cfg), tmp_path / "g").ground_truth
+    by_key = {e["key"]: e for e in gt["experiments"]}
+    assert by_key["b"]["dropped_exposures"] == 0 and by_key["a"]["dropped_exposures"] > 0
+    with pytest.raises(ConfigError, match="drop_treatment_exposures"):
+        cfg["experiments"][1]["drop_treatment_exposures"] = 1.5
+        from_dict(cfg)
+
+
 def test_outage_loses_events_arriving_in_window(tmp_path):
     f = {"duplicate_rate": 0.05, "late_rate": 0.05}
     full = simulate(from_dict(base_config(users=5000, faults=f)), tmp_path / "a")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -133,6 +134,7 @@ func TestUnsafeChangesRejected(t *testing.T) {
 		"add targeting":     func(in *ExperimentInput) { in.Targeting = json.RawMessage(`{"op":"OP_AND"}`) },
 		"change key":        func(in *ExperimentInput) { in.Key = "exp2" },
 		"change primary":    func(in *ExperimentInput) { in.PrimaryMetric = "revenue" },
+		"change guardrails": func(in *ExperimentInput) { in.Guardrails = []string{"revenue"} },
 		"change unit type":  func(in *ExperimentInput) { in.UnitType = "device_id" },
 		"add holdout":       func(in *ExperimentInput) { in.HoldoutIDs = []int64{1} },
 		"rename a variant":  func(in *ExperimentInput) { in.Variants[1].Key = "t" },
@@ -168,6 +170,40 @@ func TestUnsafeChangesRejected(t *testing.T) {
 	in.Variants[1].Payload = json.RawMessage(`{ "on" :true }`)
 	if _, _, err := s.UpdateExperiment(ctx, "a", e.ID, in); err != nil {
 		t.Fatalf("reformatted payload rejected: %v", err)
+	}
+}
+
+// TestGuardrails: default on create, omitted means unchanged, editable in
+// draft, validated.
+func TestGuardrails(t *testing.T) {
+	s, ctx := newStore(t, 0)
+	l := mustLayer(t, s, "home")
+	e, err := s.CreateExperiment(ctx, "a", input(l.ID, "exp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Guardrails, DefaultGuardrails) {
+		t.Fatalf("default guardrails %v, want %v", e.Guardrails, DefaultGuardrails)
+	}
+	in := e.ExperimentInput
+	in.Guardrails = []string{"latency_per_session", "revenue"}
+	if e, _, err = s.UpdateExperiment(ctx, "a", e.ID, in); err != nil || len(e.Guardrails) != 2 {
+		t.Fatalf("draft edit: %v %v", e.Guardrails, err)
+	}
+	in.Guardrails = nil // omitted: kept
+	if e, _, err = s.UpdateExperiment(ctx, "a", e.ID, in); err != nil || len(e.Guardrails) != 2 {
+		t.Fatalf("omitted guardrails: %v %v", e.Guardrails, err)
+	}
+	in.Guardrails = []string{} // explicitly none
+	if e, _, err = s.UpdateExperiment(ctx, "a", e.ID, in); err != nil || len(e.Guardrails) != 0 {
+		t.Fatalf("empty guardrails: %v %v", e.Guardrails, err)
+	}
+	for _, bad := range [][]string{{"Revenue"}, {"revenue", "revenue"}, {""}} {
+		in.Guardrails = bad
+		var v *ValidationError
+		if _, _, err := s.UpdateExperiment(ctx, "a", e.ID, in); !errors.As(err, &v) {
+			t.Errorf("guardrails %q: want validation error, got %v", bad, err)
+		}
 	}
 }
 

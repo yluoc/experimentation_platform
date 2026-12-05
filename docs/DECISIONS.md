@@ -375,3 +375,50 @@ Each entry: context → options → decision → consequence. Newest last.
 - **Consequence:**
   - A reader never sees a half-written output. For an instant between the two renames it may see none; readers are the next asset in the same run and the results API (which reads Postgres), so that window doesn't matter here.
   - Two runs must not write the same partition at once. `deploy/dagster.yaml` limits the instance to one concurrent run, which also keeps local Spark memory bounded.
+
+## D40. The dashboard talks to one origin; admin calls are proxied by the results API (phase 6)
+
+- **Context:** the dashboard needs results (results API) and admin actions (assignment service). The spec allows proxying or calling the assignment service directly from the UI.
+- **Options:** (a) the browser calls both services, which needs CORS on the assignment service and two URLs in the UI; (b) the results API reverse-proxies `/api/admin/*` to the assignment admin API.
+- **Decision:** (b). `resultsapi` forwards `/api/admin/<path>` to `<admin>/<path>` unchanged (`httputil.ReverseProxy`), sets `X-Actor: dashboard` when the caller sent none, and answers 502 if the service is down, 503 if no admin URL is configured. It can also serve the built dashboard (`-static dashboard/dist`), so one process serves the whole UI.
+- **Consequence:**
+  - The assignment service stays the only writer of experiment config and keeps its own validation. Status codes and messages pass through, so an unsafe ramp shows the service's 409 text verbatim in the UI (tested in Go, Vitest and Playwright).
+  - No CORS anywhere. In development Vite proxies `/api` to the results API.
+  - No auth (non-goal); `X-Actor` is informational only.
+
+## D41. Simulated experiments are registered in Postgres with the simulator's ids (phase 6)
+
+- **Context:** the dashboard shows owner, status, dates and the expected split from the `experiments` and `variants` tables, but simulated runs (phase 2–5) only exist in `experiments.json`. Their `results` rows carry the simulator's experiment ids (100, 101, …), and identity columns are assigned by Postgres.
+- **Options:** (a) the results API lists experiments from `results` alone; (b) create them through the admin API and rewrite the ids in the event data; (c) write the simulator's config snapshot into the config tables with its own ids.
+- **Decision:** (c), in `python -m simulator.register`. It upserts layers by key and experiments by id (`OVERRIDING SYSTEM VALUE`), with variants, allocations (released at the stop time) and an audit row, in one transaction. It refuses to touch an id or key that belongs to an experiment not created by the simulator (salt not `sim-…`), and moves the id sequence past the largest id so the admin API never hands out a simulated id. Status is derived from the run's dates and `now()`.
+  - The results API still lists experiments that only have results, as `unregistered` (option a as a fallback).
+- **Consequence:** simulated and real experiments look the same in the dashboard. Simulated ones have no config versions (the SDKs never evaluated them through the service); the audit row says where they came from.
+
+## D42. What makes results "untrusted" in the UI (phase 6)
+
+- **Context:** the detail page must show a red banner if SRM fails or data is stale. Phase 5 left `trust_status` NULL until the checks run (D38).
+- **Decision:** computed per experiment from the rows of its newest as-of date (`resultsapi/model.go`):
+  - **Trust:** `untrusted` if any row has `trust_status = 'untrusted'` or `srm_flag` (so an SRM is shown even when results were loaded by the CLI and the pipeline checks never ran); otherwise `pending` if any row is unchecked (NULL); otherwise `trusted`. `pending` gets a yellow note, not the red banner.
+  - **Freshness:** the expected newest as-of date is the last full UTC day before `now − 6 h` (the job runs at 02:00 for the previous day; 6 h covers the run), capped at the experiment's last day. Results older than that are stale. Nothing is expected before the first full day.
+  - **Banner:** untrusted or stale. The list shows the same state as a badge and strikes through an untrusted headline.
+- **Consequence:** a finished experiment never goes stale; a running experiment with no pipeline run goes stale a day after it starts. Freshness is about the results, not raw data (that is the pipeline's freshness check, D36).
+
+## D43. Scorecard semantics (phase 6)
+
+- **Context:** each results row has raw and CUPED columns, a decision basis, a fixed-horizon p-value, an always-valid p-value and (secondary) a BH-adjusted p-value. Phase 4 showed the mSPRT is valid but low-powered at the default τ (D32).
+- **Decision:**
+  - The headline (list page) is the primary metric at the newest as-of date, using the analysis's `decision_basis`. For a stopped experiment that is the planned end: the fixed-horizon result is the decision.
+  - The CUPED toggle swaps means, lift, CI and p-value for mean metrics and adds the variance reduction; ratio metrics have no CUPED estimate and stay raw (labelled).
+  - The always-valid p-value is shown next to the naive one, and the time-series tab says in words what daily peeking at the naive p-value would have concluded (computed from the data, not hard-coded).
+  - Colour: a CI entirely above 0 is green, below 0 red, otherwise grey (sign, not good/bad). Guardrails are coloured by their verdict instead (a +5% latency is a red FAIL).
+- **Consequence:** a reader sees "significant" only for the estimate the analysis chose. The legend states that green means "above 0", not "good", since metric direction (higher is better?) is not in the data model.
+
+## D44. Dashboard dependencies and Node (phase 6)
+
+- **Context:** React + TypeScript + Vite and a charting library are in the stack; the phase spec names Vitest, Testing Library and Playwright. Node was not installed in WSL (only a Windows one).
+- **Decision:**
+  - Node 26 LTS from nodejs.org (checksum verified) in `~/.local/opt/node`, like Go; `make` targets use `NODE_BIN`.
+  - Runtime deps: `react`, `react-dom`, `recharts`. Dev: `vite`, `@vitejs/plugin-react`, `typescript`, `@types/*`, `vitest`, `jsdom`, `@testing-library/react`/`dom`, `@playwright/test`. All pinned exactly in `package-lock.json`.
+  - No router library: three hash routes (`#/`, `#/experiments/:id/:tab`, `#/admin`) in 15 lines. The CI chart is plain SVG (a forest plot is a few lines; Recharts is used for the two time-series charts and the exposure bars).
+  - Playwright runs the headless Chromium shell, which needs no extra system packages here.
+- **Consequence:** `make test` now also type-checks the dashboard and runs Vitest (it runs `npm ci` first if `node_modules` is missing). The Playwright tests need the stack and data, so they are a separate target (`make dashboard-e2e`).

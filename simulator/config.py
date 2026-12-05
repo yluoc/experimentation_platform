@@ -47,6 +47,10 @@ class Experiment:
     # Passed through to experiments.json for the analysis (validated there):
     # primary_metric, guardrails.
     analysis: dict = field(default_factory=dict)
+    # Per-experiment override of faults.drop_treatment_exposures (None: use the
+    # global rate). Lets one experiment have an exposure-logging bug (SRM)
+    # while the others in the same run are clean (phase 6 dashboard data).
+    drop_treatment_exposures: float | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +165,9 @@ def _experiment(d: dict) -> Experiment:
         allocation=alloc,
         effects=effects,
         analysis=analysis,
+        drop_treatment_exposures=(
+            float(d["drop_treatment_exposures"]) if "drop_treatment_exposures" in d else None
+        ),
     )
 
 
@@ -197,6 +204,9 @@ def validate(cfg: SimConfig) -> None:
     for name in ("drop_treatment_exposures", "duplicate_rate", "late_rate", "cross_variant_units"):
         if not 0 <= getattr(cfg.faults, name) <= 1:
             raise ConfigError(f"faults.{name} must be in [0, 1]")
+    for e in cfg.experiments:
+        if e.drop_treatment_exposures is not None and not 0 <= e.drop_treatment_exposures <= 1:
+            raise ConfigError(f"experiments.{e.key}.drop_treatment_exposures must be in [0, 1]")
     if cfg.faults.drop_mode not in DROP_MODES:
         raise ConfigError(f"faults.drop_mode must be one of {DROP_MODES}")
     if cfg.faults.outage_hours < 0:

@@ -16,6 +16,10 @@ const (
 	StatusStopped = "stopped"
 )
 
+// DefaultGuardrails is the column default of experiments.guardrails
+// (migration 0003) and the analysis default.
+var DefaultGuardrails = []string{"latency_per_session"}
+
 // Layer is a hash space; see docs/DESIGN.md §4.
 type Layer struct {
 	ID          int64     `json:"id"`
@@ -36,17 +40,21 @@ type Variant struct {
 
 // ExperimentInput is the client-supplied part of an experiment.
 type ExperimentInput struct {
-	Key           string          `json:"key"`
-	LayerID       int64           `json:"layer_id"`
-	UnitType      string          `json:"unit_type"`
-	Owner         string          `json:"owner"`
-	Description   string          `json:"description"`
-	Hypothesis    string          `json:"hypothesis"`
-	PrimaryMetric string          `json:"primary_metric"`
-	Variants      []Variant       `json:"variants"`
-	Allocation    []ramp.Range    `json:"allocation"`
-	Targeting     json.RawMessage `json:"targeting,omitempty"` // protojson TargetingGroup
-	HoldoutIDs    []int64         `json:"holdout_ids"`
+	Key           string `json:"key"`
+	LayerID       int64  `json:"layer_id"`
+	UnitType      string `json:"unit_type"`
+	Owner         string `json:"owner"`
+	Description   string `json:"description"`
+	Hypothesis    string `json:"hypothesis"`
+	PrimaryMetric string `json:"primary_metric"`
+	// Guardrails are the guardrail metrics the analysis reports
+	// (analysis/spec.py). Omitted (null): DefaultGuardrails on create, kept
+	// unchanged on update. Pre-registered: frozen once the experiment runs.
+	Guardrails []string        `json:"guardrails"`
+	Variants   []Variant       `json:"variants"`
+	Allocation []ramp.Range    `json:"allocation"`
+	Targeting  json.RawMessage `json:"targeting,omitempty"` // protojson TargetingGroup
+	HoldoutIDs []int64         `json:"holdout_ids"`
 }
 
 // Experiment is the full stored experiment.

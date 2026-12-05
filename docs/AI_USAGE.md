@@ -85,3 +85,18 @@ All phase 5 code was written by Claude Code. Dagster 1.13 is newer than what the
 | SRM → untrusted | Against Postgres: every row the run wrote has a trust status, and `srm_flag` equals `trust_status = 'untrusted'` on every row. A clean run is all `trusted`. |
 | Outage fault | Same seed with and without the outage: the output must be exactly the full event stream minus the window, and the duplicate count must still match the data. The first version counted a duplicate pair as surviving when only one copy did; this was fixed before the test ran. |
 | Mistakes caught | `REPO` pointed one directory too high after the test helpers moved files. The migrations silently found no files, and the Postgres test failed with "relation results does not exist". An assertion on the number of migrations now guards against this. |
+
+## Phase 6: results API and dashboard
+
+All phase 6 code was written by Claude Code: the Go results API, the React dashboard, the admin `guardrails` field, the per-experiment simulator fault, `simulator/register.py`, and the tests. Library versions newer than the AI knew well (React 19, Vite 8, Vitest 5, Recharts 3, Playwright 1.65, TypeScript 7) were checked by type-checking, building and running the tests, not assumed.
+
+| Artifact | How it was verified |
+|---|---|
+| Results API (`resultsapi/`) | Handler tests against a fresh migrated database with a fixture covering a running experiment (SRM on the last day), a draft and a results-only experiment: list fields, headline basis, NaN → null, row order, as-of selection, time series, daily new units and expected shares, SRM by day, 400/404 cases, stale data, static serving. Pure-logic tests for trust, freshness (8 cases around the grace period and stop time), days running. |
+| Admin proxy | Test against a stub backend: path rewrite, default `X-Actor`, body forwarded, 409 status and message passed through, 502 when the backend is down. Then end to end in Playwright against the real assignment service. |
+| Results shown vs ground truth | `make dashboard-truth` reads what the API serves and checks every treatment/metric CI against the simulator's true effect: 35/35 contain it (`docs/results/phase6-dashboard-truth.txt`). |
+| Dashboard components | Vitest + Testing Library: banner rules (SRM, SRM before checks, stale, other check, pending, trusted), trust badge, scorecard CUPED toggle (values, variance reduction, ratio metrics stay raw), sections, guardrail colouring, ramp form showing the 409 text, range/split helpers, peeking text, routes. |
+| Whole UI | Playwright: smoke test (list → experiment → scorecard), plus one test per screenshot that asserts the page content first (SRM banner text, unsafe ramp rejected with 409). Every screenshot was looked at. |
+| Mistakes caught by looking at the screenshots | Dates shown a day early (timestamps were serialised in the server's local time zone; now UTC, with a test); a latency guardrail increase coloured green (now coloured by verdict); p = 0 printed as `0.0e+0` (now `<1e-16`). |
+| Mistakes caught by running | A 2% exposure loss on ~88k units gave SRM p ≈ 0.05, not below the 0.001 threshold, so the "SRM" experiment was not flagged; raised to 5% (p = 3.3e-10). Go 1.22 mux rejected `GET /` next to `/api/admin/` (pattern conflict); found by the Playwright web server failing to start. |
+

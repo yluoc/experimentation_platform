@@ -16,6 +16,9 @@ __pycache__/
 # Dashboard
 dashboard/node_modules/
 dashboard/dist/
+dashboard/test-results/
+dashboard/playwright-report/
+dashboard/*.tsbuildinfo
 
 # Editors / OS
 .idea/

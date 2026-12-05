@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -156,6 +158,9 @@ func (s *Store) DeleteLayer(ctx context.Context, actor string, id int64) error {
 
 // ---------------------------------------------------------------- experiments
 
+// metricName is the form of analysis metric names (analysis/metrics.py).
+var metricName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
 // validateInput normalizes and checks an experiment definition. It compiles
 // the experiment with the SDK evaluator, so anything accepted here can be
 // evaluated exactly as specified.
@@ -166,6 +171,13 @@ func validateInput(in *ExperimentInput) error {
 	}
 	if in.UnitType == "" {
 		in.UnitType = "user_id"
+	}
+	seen := map[string]bool{}
+	for _, g := range in.Guardrails {
+		if !metricName.MatchString(g) || seen[g] {
+			return invalid("guardrails: %q is not a metric name or is repeated", g)
+		}
+		seen[g] = true
 	}
 	for i := range in.Variants {
 		p := in.Variants[i].Payload
@@ -234,10 +246,11 @@ func (s *Store) CreateExperiment(ctx context.Context, actor string, in Experimen
 		}
 		var id int64
 		err := tx.QueryRow(ctx, `
-			INSERT INTO experiments (key, layer_id, salt, unit_type, owner, description, hypothesis, primary_metric)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))
+			INSERT INTO experiments (key, layer_id, salt, unit_type, owner, description, hypothesis, primary_metric, guardrails)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
 			RETURNING id`,
 			in.Key, in.LayerID, newSalt(), in.UnitType, in.Owner, in.Description, in.Hypothesis, in.PrimaryMetric,
+			guardrailsOr(in.Guardrails, DefaultGuardrails),
 		).Scan(&id)
 		if err != nil {
 			return err
@@ -371,13 +384,13 @@ func (s *Store) ListExperiments(ctx context.Context, status string) ([]Experimen
 func getExperiment(ctx context.Context, q querier, id int64, forUpdate bool) (Experiment, error) {
 	var e Experiment
 	sql := `SELECT id, key, layer_id, salt, unit_type, status, owner, description, hypothesis,
-	               COALESCE(primary_metric, ''), started_at, stopped_at, created_at, updated_at
+	               COALESCE(primary_metric, ''), guardrails, started_at, stopped_at, created_at, updated_at
 	        FROM experiments WHERE id = $1`
 	if forUpdate {
 		sql += " FOR UPDATE"
 	}
 	err := q.QueryRow(ctx, sql, id).Scan(&e.ID, &e.Key, &e.LayerID, &e.Salt, &e.UnitType, &e.Status, &e.Owner,
-		&e.Description, &e.Hypothesis, &e.PrimaryMetric, &e.StartedAt, &e.StoppedAt, &e.CreatedAt, &e.UpdatedAt)
+		&e.Description, &e.Hypothesis, &e.PrimaryMetric, &e.Guardrails, &e.StartedAt, &e.StoppedAt, &e.CreatedAt, &e.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -456,6 +469,7 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 		if err != nil {
 			return err
 		}
+		in.Guardrails = guardrailsOr(in.Guardrails, before.Guardrails)
 		switch before.Status {
 		case StatusStopped:
 			return conflict("experiment %q is stopped and can no longer change; create a new experiment", before.Key)
@@ -470,9 +484,10 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 			}
 			if _, err := tx.Exec(ctx, `
 				UPDATE experiments SET key = $2, layer_id = $3, unit_type = $4, owner = $5, description = $6,
-				       hypothesis = $7, primary_metric = NULLIF($8, ''), updated_at = now()
+				       hypothesis = $7, primary_metric = NULLIF($8, ''), guardrails = $9, updated_at = now()
 				WHERE id = $1`,
-				id, in.Key, in.LayerID, in.UnitType, in.Owner, in.Description, in.Hypothesis, in.PrimaryMetric); err != nil {
+				id, in.Key, in.LayerID, in.UnitType, in.Owner, in.Description, in.Hypothesis, in.PrimaryMetric,
+				in.Guardrails); err != nil {
 				return err
 			}
 			if err := s.insertChildren(ctx, tx, id, in); err != nil {
@@ -492,6 +507,8 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 			return &ramp.UnsafeChangeError{Reason: "layer changed"}
 		case in.PrimaryMetric != before.PrimaryMetric:
 			return &ramp.UnsafeChangeError{Reason: "primary metric changed after start (pre-registration)"}
+		case !slices.Equal(in.Guardrails, before.Guardrails):
+			return &ramp.UnsafeChangeError{Reason: "guardrails changed after start (pre-registration)"}
 		}
 		oldSpec, err := toSpec(ctx, tx, before.ExperimentInput)
 		if err != nil {
@@ -957,4 +974,13 @@ func (s *Store) ListAudit(ctx context.Context, entityType string, entityID int64
 		}
 		return e, err
 	})
+}
+
+// guardrailsOr returns g, or def when g was omitted (nil). An empty list is
+// kept: an experiment may have no guardrails.
+func guardrailsOr(g, def []string) []string {
+	if g == nil {
+		return slices.Clone(def)
+	}
+	return g
 }

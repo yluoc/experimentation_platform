@@ -1,0 +1,64 @@
+:root {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  color: #1d2329;
+  background: #f6f7f9;
+}
+body { margin: 0; }
+header { display: flex; gap: 24px; align-items: center; padding: 10px 24px; background: #1d2b3a; }
+header a { color: #c9d4df; text-decoration: none; }
+header a.active, header .brand { color: #fff; font-weight: 600; }
+header nav { display: flex; gap: 16px; }
+main { padding: 16px 24px 48px; max-width: 1200px; }
+h2 { margin: 8px 0; }
+h3 { margin: 20px 0 6px; font-size: 15px; }
+a { color: #1f5fa8; }
+.muted, .meta { color: #66717c; }
+.meta { margin: 2px 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.scorecard { border-collapse: collapse; background: #fff; width: 100%; }
+table.scorecard th, table.scorecard td { padding: 5px 10px; border-bottom: 1px solid #e3e6ea; vertical-align: top; }
+table.scorecard th { text-align: left; font-weight: 600; background: #eef1f4; }
+table.scorecard th.num { text-align: right; }
+table.compact td, table.compact th { padding: 3px 8px; }
+tr.row-bad td { background: #fdecea; }
+.sig-positive { color: #1e7d3a; font-weight: 600; }
+.sig-negative { color: #b3261e; font-weight: 600; }
+.sig-neutral { color: #55606b; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e3e6ea; font-size: 12px; }
+.badge-red { background: #b3261e; color: #fff; }
+.badge-green { background: #d7f0dd; color: #1e7d3a; }
+.badge-yellow { background: #fff1c2; color: #7a5a00; }
+.status { font-size: 12px; padding: 1px 6px; border-radius: 4px; background: #e3e6ea; }
+.status-running { background: #d7f0dd; }
+.status-draft { background: #fff1c2; }
+.untrusted-value { text-decoration: line-through; text-decoration-color: #b3261e; }
+.banner { padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.banner ul { margin: 6px 0 0; padding-left: 20px; }
+.banner-red { background: #b3261e; color: #fff; }
+.banner-yellow { background: #fff1c2; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid #cfd5db; margin: 14px 0 10px; }
+.tabs a { padding: 6px 14px; text-decoration: none; border: 1px solid transparent; border-bottom: none; }
+.tabs a.active { background: #fff; border-color: #cfd5db; border-radius: 6px 6px 0 0; font-weight: 600; }
+.toggle { display: inline-flex; gap: 6px; align-items: center; margin: 4px 0; }
+.callout { background: #fff; border-left: 4px solid #1f5fa8; padding: 8px 12px; }
+.ci-charts { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
+.ci-panel { background: #fff; margin: 0; padding: 8px; }
+.ci-panel figcaption { font-weight: 600; margin-bottom: 4px; }
+.ci-panel .zero { stroke: #333; stroke-dasharray: 3 3; }
+.ci-panel .interval { stroke-width: 3; stroke: currentColor; }
+.ci-panel .point { fill: currentColor; }
+.ci-panel text { fill: #1d2329; font-size: 12px; }
+.ci-panel .value { fill: currentColor; }
+.ci-panel .axis { fill: #66717c; font-size: 11px; }
+.error { color: #b3261e; }
+.ok { color: #1e7d3a; }
+.card { background: #fff; padding: 12px 16px; margin: 16px 0; border: 1px solid #e3e6ea; border-radius: 6px; }
+.card .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; }
+.card label { display: flex; flex-direction: column; gap: 2px; }
+.card .wide { grid-column: 1 / -1; }
+.card fieldset { margin: 10px 0; }
+form.ramp { margin-top: 6px; }
+form.ramp .error { max-width: 520px; }
+button { cursor: pointer; }
+.legend { flex-basis: 100%; margin: 0; }

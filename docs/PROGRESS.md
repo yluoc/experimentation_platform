@@ -410,9 +410,60 @@ uv run python -m orchestration stale            # partitions whose inputs change
 - The admin API cannot set `experiments.guardrails` yet; it defaults to `{latency_per_session}`.
 - `observable_source_asset` is beta in Dagster 1.13 (warning only).
 
+## Phase 6: results API and dashboard (done)
+
+### What's done
+- **Results API** `resultsapi/` (Go, pgx; DESIGN.md §14): `GET /api/experiments`, `/api/experiments/{id}`, `/results?as_of=`, `/timeseries?metric=`, `/health`, reading `results`, `experiments`, `variants`, `layers`. `/api/admin/*` is proxied to the assignment service (D40); `-static` serves the built dashboard. Trust, freshness and the banner rule: D42.
+- **Dashboard** `dashboard/` (React 19 + TS + Vite + Recharts):
+  - list with status, owner, days running, primary-metric result, trust badge;
+  - detail with the red untrusted banner (SRM or stale data), and tabs: scorecard (CUPED toggle with variance reduction, CI forest plot with guardrails apart), time series (cumulative lift + CI, naive vs always-valid p, peeking sentence), health (units per variant per day vs expected split, SRM by day);
+  - admin: create experiment (layer, variants, targeting, allocation, guardrails), start / stop, ramp; the API's 409 message is shown as is.
+- **Admin API:** `guardrails` on experiments (default `{latency_per_session}`, omitted = unchanged, frozen once running like the primary metric).
+- **Simulator:** per-experiment `drop_treatment_exposures` (one experiment with a logging bug, others clean); `simulator/configs/dashboard.toml`; `python -m simulator.register` writes a run's experiments into the config tables with its ids (D41).
+- **Make targets:** `dashboard-data`, `run-resultsapi`, `dashboard-install`, `dashboard`, `test-dashboard` (now part of `make test`), `dashboard-truth`, `dashboard-e2e`.
+- **Dependencies:** npm packages listed in D44 (all in the stack or named by the phase spec), `@types/node` for the Playwright config. Node 26 LTS installed in `~/.local/opt/node`.
+
+### How to run
+```bash
+make up
+make dashboard-install
+make dashboard-data            # simulate 90k users / 14 days (~20 s), register, Dagster job for the last day (52 s here)
+make run-assignment &          # admin API :8090 (for the Admin page)
+make run-resultsapi &          # results API :8091
+make dashboard                 # http://localhost:5173
+make dashboard-truth           # API output vs ground truth -> docs/results/phase6-dashboard-truth.txt
+make dashboard-e2e             # Playwright: smoke test + screenshots -> docs/screenshots/
+```
+`dashboard-data` reuses `data/runs/dashboard` if it was simulated from the same config, and refuses otherwise (delete it first).
+
+### What each page shows (with the `dashboard-data` run; `docs/screenshots/`)
+- `01-experiment-list.png`: four stopped 14-day experiments. `home_feed` large: sessions +3.60% [+1.88%, +5.33%]; `search_ranking`: clicks +3.59%, struck through, with an `SRM` badge.
+- `02-scorecard-home_feed.png`: the scorecard matching ground truth (true sessions effect +3%, shown +3.60% CI [+1.88%, +5.33%]; CUPED variance reduction 42.6%); both latency guardrails FAIL (true +5.64% / +2.00%, shown +5.56% / +2.03%).
+- `03-srm-banner-search_ranking.png`: red banner, SRM p = 3.3e-10 (43,804 control vs 41,964 treatment units for a 50/50 split; 2,128 treatment exposures dropped by the fault).
+- `04-scorecard-cuped-off-checkout_button.png`: raw estimates, no variance-reduction column.
+- `05-timeseries-home_feed.png`: naive p below α on 14 of 14 days from 11-16 (p = 0.046 on day 1); the always-valid p first below α on 11-18.
+- `06-health-search_ranking.png`: daily new units per variant, observed 51.07% / 48.93% vs expected 50/50, SRM p by day (already 1.1e-4 on day 1).
+- `07-admin-unsafe-ramp.png`: ramping `ramp_demo` from 0-2000 down to 0-1000 is rejected: "409: unsafe change to a running experiment: bucket 1000 would be removed from the allocation (ramp-down); …".
+
+### Measured
+- **Ground truth** (`make dashboard-truth` → `docs/results/phase6-dashboard-truth.txt`): every true relative effect lies inside the CI the dashboard shows, 35/35 (4 experiments, all treatment variants and metrics). The SRM experiment's CIs also cover the truth: its drop is uniform (missing at random), so it unbalances the split without biasing the means; the banner is still right to block, since the cause of an SRM is unknown in practice (D32 shows a biased case).
+
+### Tests (all pass)
+- `make lint test`: Go (incl. 11 results API tests, which run against Postgres in `make test-integration`), Python 126 passed / 7 skipped without Postgres, dashboard type-check + Vitest 33 tests in 5 files.
+- `make test-integration`: Python 133 passed; Go `resultsapi`, `assignment/store` (new `TestGuardrails`, guardrail change rejected while running) ok.
+- `make dashboard-e2e`: Playwright 8 passed (smoke test + 7 screenshot tests that assert the content first).
+- New: `resultsapi/api_test.go`, `model_test.go`; `simulator/tests/test_register.py` (idempotent, refuses to overwrite real experiments, sequence moved); `test_per_experiment_drop_rate`; Vitest `Banner`, `Scorecard`, `Timeseries`, `Admin`, `App` tests.
+
+### Known issues / left
+- `make dashboard-e2e` leaves a running `ramp_demo` experiment in the `dashboard-demo` layer of the local database (created once, reused).
+- A running experiment without pipeline runs is marked stale one day after it starts; that is intended (D42), but `ramp_demo` will show it.
+- The results API reads Postgres only; no caching. Each list request runs two queries.
+- Metric direction (higher is better?) is not in the data model, so the scorecard colours by sign (D43).
+- The JS bundle is 722 kB (Recharts); no code splitting.
+
 ## Notes for later
-- **Phase 6:** the scorecard should headline the fixed-horizon result at the planned end and treat the mSPRT as an early-stopping monitor, and show an SRM flag as blocking: VALIDATION.md §5 shows a +1.2 pp false win under a 2% outcome-dependent exposure loss (D32).
-- **Phase 6:** the admin API should accept `guardrails` (column added in migration 0003). The results API should treat `trust_status` NULL as "checks pending" and `untrusted` as the SRM banner.
 - **Phase 7:** `make demo` can reuse `make pipeline-demo`, or `ABP_REGISTRY=postgres` once experiments are created through the admin API. Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
-- **Phase 6:** Node.js isn't installed on this machine. The results API can reuse the `store` error-mapping pattern in `assignment/admin`. It reads the `results` table: control rows have null effect columns; `decision_basis` says whether to headline the CUPED or the raw columns; `srm_flag` drives the untrusted banner.
 - **Phase 7:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10). Dockerfile for `cmd/assignment`.
+- **Phase 7:** `make demo` can chain `make dashboard-data` and `bin/resultsapi -static dashboard/dist` (one process serves UI + API). Dockerfiles for `resultsapi` (with the built dashboard) and the assignment service; the Playwright smoke test can run in CI against the compose stack after `dashboard-data`. CI needs Node and `npm ci` for `make test`.
+- **Phase 7:** an outcome-dependent SRM example for the README (`drop_mode = "light_users"` on one experiment) would show a biased "win" behind the banner; per-experiment `drop_mode` is not supported yet (only the rate).
+

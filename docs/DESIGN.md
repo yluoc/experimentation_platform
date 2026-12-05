@@ -315,3 +315,35 @@ raw_metrics ─────────────────────┘  
 - **Alerts.** Every failed check, and every failed run (`alert_on_run_failure`), is POSTed as JSON to `ABP_ALERT_WEBHOOK`. Locally that is the stub in `orchestration/webhook.py`, which appends to a file. A failed POST is logged and never fails the run.
 - **Metrics (D35).** Each materialization records its duration and row counts as Dagster metadata, which the UI plots per partition.
 - **Registry.** `ABP_REGISTRY` is either an `experiments.json` or `postgres`, built from `experiments` and `variants` (D38).
+
+## 14. Results API and dashboard (phase 6)
+
+```
+browser ──► resultsapi :8091 ──► Postgres (results, experiments, variants, layers)
+  (dashboard/dist      │
+   or Vite :5173)      └─ /api/admin/* ──► assignment admin API :8090   (D40)
+```
+
+- **Results API** ([`resultsapi/`](../resultsapi/), Go, pgx). Read-only over Postgres; every route is under `/api`:
+
+| Route | Returns |
+|---|---|
+| `GET /api/experiments` | every experiment: status, owner, layer, dates, days running, trust, freshness, banner flag, primary-metric headline per treatment variant |
+| `GET /api/experiments/{id}` | one list entry |
+| `GET /api/experiments/{id}/results?as_of=` | the scorecard rows of one as-of date (default newest), the list of dates, trust of that date |
+| `GET /api/experiments/{id}/timeseries?metric=` | per day and treatment variant: n, raw and CUPED relative effect with CI, p-value, always-valid p, SRM flag (default metric: the primary) |
+| `GET /api/experiments/{id}/health` | trust, freshness, newest `computed_at`, expected split (variants table), exposed units per variant per day with daily new units and shares, SRM p per day |
+
+  - Units per variant per day are the analysis `n` (cumulative exposed units, max over mean metrics); new units are day-over-day differences.
+  - NaN and ±Inf (undefined statistics) are encoded as `null`. Timestamps are UTC.
+  - Experiments with results but no `experiments` row are listed as `unregistered` (D41).
+  - Trust, freshness and the banner rule: D42.
+- **Dashboard** ([`dashboard/`](../dashboard/), React + TS + Vite + Recharts), three hash routes:
+  - **List:** status, owner, start, days running, primary-metric lift with CI (coloured if significant, struck through if untrusted), trust badge (OK / SRM / stale / checks pending / no results).
+  - **Detail:** header (owner, layer, dates, primary metric, guardrails, hypothesis), red banner (D42), and three tabs:
+    - *Scorecard:* as-of selector; tables for primary, secondary (with BH p) and guardrail (with verdict) metrics: control mean, treatment mean, relative lift, CI, p, always-valid p; a CUPED toggle that adds the variance reduction (D43); a forest plot of the CIs with guardrails in their own panel.
+    - *Time series:* cumulative lift with its CI band per day, and naive vs always-valid p-values on a log scale against α, with a sentence on what daily peeking would have concluded.
+    - *Health:* new units per variant per day, observed vs expected split at the newest date, and new units / day share / SRM p per day.
+  - **Admin:** experiments from the admin API with start / stop / ramp; create-experiment form (layer, owner, metrics, guardrails, variants with weights, allocation, targeting JSON); create layer. Errors show the service's status and message (409 for unsafe ramps).
+- **Data for the demo:** `make dashboard-data` simulates `simulator/configs/dashboard.toml` (the phase 5 run plus `search_ranking`, whose treatment loses 5% of its exposure events), registers the experiments (D41) and runs the Dagster job for the last day, which loads every daily snapshot into `results` and sets trust.
+

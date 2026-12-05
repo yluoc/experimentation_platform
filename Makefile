@@ -57,7 +57,7 @@ TEST_DATABASE_URL ?= postgres://abp:abp@localhost:5432/abplatform
 TEST_KAFKA_BROKERS ?= localhost:19092
 
 .PHONY: test
-test: test-go test-py ## Run all unit tests (integration tests skip without the stack)
+test: test-go test-py test-dashboard ## Run all unit tests (integration tests skip without the stack)
 
 .PHONY: test-go
 test-go:
@@ -264,6 +264,47 @@ pipeline-demo: bins dagster-home migrate ## 14-day simulated run through Dagster
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
 	DATABASE_URL=$(TEST_DATABASE_URL) go run ./assignment/cmd/assignment
+
+# ---------------------------------------------------------------- phase 6: results API + dashboard
+DASH_RUN ?= data/runs/dashboard
+NODE_BIN ?= $(HOME)/.local/opt/node/bin
+NPM       = PATH=$(NODE_BIN):$$PATH npm --prefix dashboard
+
+.PHONY: dashboard-data
+dashboard-data: bins dagster-home migrate ## Simulated run (phase 5 + an SRM-faulted experiment) -> Postgres results (needs `make up`)
+	DAGSTER_HOME=$(DAGSTER_DIR) ABP_DATABASE_URL=$(TEST_DATABASE_URL) RUN=$(DASH_RUN) deploy/dashboard-data.sh
+
+.PHONY: run-resultsapi
+run-resultsapi: ## Results API on :8091 (proxies /admin/ to the assignment service on :8090)
+	DATABASE_URL=$(TEST_DATABASE_URL) go run ./resultsapi/cmd/resultsapi -http :8091 -admin http://127.0.0.1:8090
+
+.PHONY: dashboard-truth
+dashboard-truth: ## Results API output vs simulator ground truth -> docs/results/phase6-dashboard-truth.txt (needs `make dashboard-data`)
+	go build -o bin/resultsapi ./resultsapi/cmd/resultsapi
+	@mkdir -p docs/results
+	set -o pipefail; DATABASE_URL=$(TEST_DATABASE_URL) RUN=$(DASH_RUN) deploy/dashboard-truth.sh | tee docs/results/phase6-dashboard-truth.txt
+
+.PHONY: dashboard-install
+dashboard-install: ## npm ci for the dashboard (Node from $(NODE_BIN))
+	$(NPM) ci
+
+.PHONY: dashboard
+dashboard: ## Dashboard dev server on :5173 (run `make run-resultsapi` and `make run-assignment` too)
+	$(NPM) run dev
+
+.PHONY: test-dashboard
+test-dashboard: ## Type-check and run the dashboard component tests (Vitest)
+	@test -d dashboard/node_modules || $(NPM) ci
+	$(NPM) run typecheck
+	$(NPM) test
+
+.PHONY: dashboard-e2e
+dashboard-e2e: migrate ## Playwright smoke test + screenshots -> docs/screenshots/ (needs `make up` and `make dashboard-data`)
+	go build -o bin/resultsapi ./resultsapi/cmd/resultsapi
+	go build -o bin/assignment-server ./assignment/cmd/assignment
+	$(NPM) run build
+	@mkdir -p docs/screenshots
+	PATH=$(NODE_BIN):$$PATH DATABASE_URL=$(TEST_DATABASE_URL) npm --prefix dashboard run e2e
 
 .PHONY: test-py
 test-py: bins
