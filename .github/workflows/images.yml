@@ -1,8 +1,8 @@
 name: images
 
 # On main: build the four images, scan them with Trivy, push them to GHCR,
-# then deploy them on a k3d cluster with the Helm chart and seed data
-# (deploy/k3d-up.sh) as a smoke test.
+# then deploy them on a k3d cluster with the Helm chart (deploy/k3d-up.sh) as a
+# smoke test.
 
 on:
   push:
@@ -125,7 +125,7 @@ jobs:
             docker tag "$REGISTRY/abplatform-$i:$GITHUB_SHA" "abplatform/$i:dev"
           done
 
-      - name: k3d cluster + Helm chart + seed data, dashboard checked through the ingress
+      - name: k3d cluster + Helm chart, dashboard and API checked through the ingress
         run: SKIP_BUILD=1 deploy/k3d-up.sh
 
       - name: Cluster state on failure

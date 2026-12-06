@@ -90,13 +90,13 @@ capabilities: { drop: [ALL] }
     limits: { cpu: 200m, memory: 128Mi }
 {{- end }}
 
-{{/* Environment of the pipeline image (Dagster, seed Job): where the data is. */}}
+{{/* Environment of the pipeline image (Dagster): where the data is. */}}
 {{- define "abp.pipelineEnv" -}}
 {{ include "abp.dbEnv" . }}
 - { name: BROKERS, value: {{ include "abp.brokers" . | quote }} }
 - { name: ABP_DATA_ROOT, value: /data/events }
-- { name: ABP_REGISTRY, value: /data/runs/demo/experiments.json }
-- { name: ABP_RESULTS_ROOT, value: /data/runs/demo/pipeline }
+- { name: ABP_REGISTRY, value: postgres }
+- { name: ABP_RESULTS_ROOT, value: /data/runs/pipeline }
 - { name: ABP_ALERT_WEBHOOK, value: "" }
 - { name: DAGSTER_HOME, value: /data/dagster }
 - { name: HOME, value: /home/abp }

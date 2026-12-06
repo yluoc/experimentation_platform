@@ -11,7 +11,7 @@ image:
 # Newest file in assignment/migrations (without .sql). Services wait for it in
 # an init container; `make chart-check` fails if it is out of date.
 migrations:
-  latest: 0003_orchestration
+  latest: 0005_imported
 
 postgres:
   image: postgres:16.16
@@ -61,16 +61,6 @@ dagster:
     limits: { cpu: "2", memory: 6Gi }   # Spark local mode, driver heap up to 4 GiB
 
 # Shared ReadWriteOnce volume: the sink's Parquet (/data/events), the Dagster
-# instance (/data/dagster) and simulated runs (/data/runs). Single node only.
+# instance (/data/dagster) and Dagster's results (/data/runs). Single node only.
 data:
   storage: 10Gi
-
-# A Job that simulates 14 days of traffic into Kafka, waits for the sink,
-# registers the experiments and runs the Dagster job (deploy/demo-pipeline.sh).
-seed:
-  enabled: false
-  config: simulator/configs/demo.toml
-  waitSeconds: 900
-  resources:
-    requests: { cpu: 500m, memory: 2Gi }
-    limits: { cpu: "4", memory: 6Gi }

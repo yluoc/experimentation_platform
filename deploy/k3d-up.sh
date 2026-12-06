@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # `make k3d-up`: a local Kubernetes cluster (k3d) running the whole platform
-# from deploy/helm/abplatform, seeded with the demo data.
+# from deploy/helm/abplatform. It loads no demo data (D68): experiments are
+# created through the admin API, as in production.
 #
 #  1. create the k3d cluster $CLUSTER (if missing), port $PORT -> ingress
 #  2. build the images (unless SKIP_BUILD=1) and import them into the cluster
 #  3. helm upgrade --install, wait for every Deployment and the setup Job
-#  4. wait for the seed Job (simulate -> Kafka -> sink -> Dagster -> Postgres)
-#  5. check the dashboard and the API through the ingress
+#  4. check the dashboard and the API through the ingress
 # Needs Docker, k3d, helm, kubectl, curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,7 +15,6 @@ CLUSTER=${CLUSTER:-abplatform}
 PORT=${PORT:-8088}
 NS=${NS:-abplatform}
 TAG=${TAG:-dev}
-SEED=${SEED:-true}
 T0=$(date +%s)
 log() { printf '\n== %s (%d s)\n' "$1" $(( $(date +%s) - T0 )); }
 on_error() {
@@ -55,26 +54,15 @@ done
 
 log "helm upgrade --install"
 helm upgrade --install abp deploy/helm/abplatform -n "$NS" --create-namespace \
-  --set image.tag="$TAG" --set seed.enabled="$SEED" \
+  --set image.tag="$TAG" \
   --wait --wait-for-jobs --timeout 15m "$@" 2>&1 | grep -v '^$'
 kubectl -n "$NS" get pods -o wide
-
-if [[ "$SEED" == true ]]; then
-  log "seed job"
-  job=$(kubectl -n "$NS" get jobs -l app.kubernetes.io/instance=abp -o name | grep seed | tail -1)
-  kubectl -n "$NS" logs "$job" -c seed | grep -v -E '^\s*$' | tail -20
-fi
 
 log "check the dashboard through the ingress"
 base=http://localhost:$PORT
 for _ in $(seq 60); do curl -sf -o /dev/null "$base/api/healthz" && break; sleep 2; done
 curl -sf "$base/" | grep -q '<div id="root">' && echo "dashboard HTML OK: $base/"
-n=$(curl -sf "$base/api/experiments" | grep -o '"key":' | wc -l)
-echo "experiments served by the results API: $n"
-if [[ "$SEED" == true && "$n" -lt 3 ]]; then
-  echo "k3d-up: expected the 3 demo experiments" >&2
-  exit 1
-fi
+curl -sf "$base/api/experiments" >/dev/null && echo "results API OK: $base/api/experiments"
 log "done"
 cat <<EOF
 Dashboard:   $base/
