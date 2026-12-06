@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { row } from "../test/fixtures";
-import { cells, Scorecard } from "./Scorecard";
+import { cells, Scorecard, vrDigits } from "./Scorecard";
 
 const rows = [
   row({ is_control: true, variant: "control", rel_effect: null, cuped_rel_effect: null }),
@@ -85,5 +85,42 @@ describe("Scorecard", () => {
     const guard = screen.getByTestId("row-latency_per_session-treatment");
     expect(within(guard).getByTestId("lift").className).toContain("sig-negative"); // +5.6% latency: FAIL
     expect(within(guard).getByText("FAIL")).toBeTruthy();
+  });
+});
+
+describe("Scorecard on an experiment without pre-period data", () => {
+  // Cookie Cats: installs have no history, so analysis leaves the CUPED
+  // columns empty for every mean metric (decision_basis "raw").
+  const noCuped = {
+    cuped_mean: null,
+    cuped_control_mean: null,
+    cuped_rel_effect: null,
+    cuped_rel_ci_low: null,
+    cuped_rel_ci_high: null,
+    cuped_p_value: null,
+    variance_reduction: null,
+    decision_basis: "raw" as const,
+  };
+  const rs = [
+    row({ is_control: true, variant: "gate_30", metric: "active_d7", ...noCuped }),
+    row({ variant: "gate_40", metric: "active_d7", rel_effect: -0.043, ...noCuped }),
+  ];
+  it("says CUPED is not applicable and shows the raw estimate with the display name", () => {
+    render(<Scorecard rows={rs} cuped={true} onCupedChange={() => {}} />);
+    expect(screen.getByTestId("cuped-na").textContent).toContain("CUPED not applicable");
+    const r = screen.getByTestId("row-active_d7-gate_40");
+    expect(within(r).getByTestId("vr").textContent).toBe("n/a (no pre-period)");
+    expect(within(r).getByTestId("lift").textContent).toBe("-4.30%");
+    expect(r.textContent).toContain("Day-7 retention");
+  });
+  it("has no such note when CUPED applies", () => {
+    render(<Scorecard rows={rows} cuped={true} onCupedChange={() => {}} />);
+    expect(screen.queryByTestId("cuped-na")).toBeNull();
+  });
+});
+
+describe("variance reduction digits", () => {
+  it("shows two decimals below 1%", () => {
+    expect([vrDigits(0.00043), vrDigits(0.426), vrDigits(null)]).toEqual([2, 1, 1]);
   });
 });

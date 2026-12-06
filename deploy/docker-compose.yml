@@ -103,7 +103,9 @@ services:
     environment: &pipeline-env
       ABP_DATABASE_URL: postgres://abp:abp@postgres:5432/${ABP_DEMO_DB:-abp_demo}
       ABP_DATA_ROOT: /data/events
-      ABP_REGISTRY: /data/runs/demo/experiments.json
+      # make demo registers the real datasets as imported experiments in
+      # Postgres, and Dagster reads the registry from there.
+      ABP_REGISTRY: postgres
       ABP_RESULTS_ROOT: /data/runs/demo/pipeline
       ABP_ALERT_WEBHOOK: ""
       BROKERS: redpanda:9092
@@ -114,8 +116,11 @@ services:
   pipeline:
     profiles: [tools]
     image: abplatform/pipeline:dev
-    environment: *pipeline-env
-    volumes: ["demodata:/data"]
+    environment:
+      <<: *pipeline-env
+      ABP_RAW_DIR: /raw
+    # The downloaded datasets (make datasets), read-only.
+    volumes: ["demodata:/data", "../data/raw:/raw:ro"]
     depends_on: { postgres: { condition: service_healthy }, redpanda: { condition: service_healthy } }
 
 volumes:

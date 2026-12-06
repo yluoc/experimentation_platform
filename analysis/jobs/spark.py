@@ -13,7 +13,10 @@ def session(shuffle_partitions: int = 16, driver_memory: str = "4g") -> SparkSes
     UTC matters: ``to_date(ts)`` and date-to-timestamp casts follow the
     session time zone, and every date boundary in the analysis (as-of days,
     the pre-period) is a UTC midnight like the sink's ``date=`` partitions.
+    ``ABP_SPARK_DRIVER_MEMORY`` overrides ``driver_memory`` (the full Criteo
+    dataset, 14M units, needs 8g).
     """
+    driver_memory = os.environ.get("ABP_SPARK_DRIVER_MEMORY", driver_memory)
     master = os.environ.get("ABP_SPARK_MASTER", "local[*]")
     spark = (
         SparkSession.Builder()

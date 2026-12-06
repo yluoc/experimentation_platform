@@ -14,6 +14,12 @@ dependencies = [
 ]
 
 [dependency-groups]
+datasets = [
+    "kagglehub>=1.0.3",
+    "pandas>=3.1.2",
+    "pyyaml>=6.0.4",
+    "xxhash>=4.1.0",
+]
 dev = [
     "matplotlib>=3.11.2",
     "pytest>=8",
@@ -27,10 +33,13 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["simulator", "analysis", "validation", "orchestration"]
+packages = ["simulator", "analysis", "validation", "orchestration", "datasets"]
+
+[tool.uv]
+default-groups = ["dev", "datasets"]
 
 [tool.pytest.ini_options]
-testpaths = ["simulator/tests", "analysis/tests", "validation/tests", "orchestration/tests"]
+testpaths = ["simulator/tests", "analysis/tests", "validation/tests", "orchestration/tests", "datasets/tests"]
 addopts = "--import-mode=importlib"
 
 [tool.ruff]

@@ -1,6 +1,6 @@
 import { api, type Summary } from "../api";
 import { TrustBadge } from "../components/Banner";
-import { date, pct } from "../format";
+import { date, metricLabel, pct } from "../format";
 import { useAsync } from "../useAsync";
 
 export function ExperimentList() {
@@ -30,7 +30,12 @@ export function ExperimentList() {
                 <span className="muted"> #{s.id}</span>
               </td>
               <td>
-                <span className={`status status-${s.status}`}>{s.status}</span>
+                <span className={`status status-${s.status}`}>{s.status}</span>{" "}
+                {s.source === "imported" && (
+                  <span className="status status-imported" title="real dataset replayed into the platform; read-only">
+                    imported
+                  </span>
+                )}
               </td>
               <td>{s.owner || "–"}</td>
               <td>{date(s.started_at)}</td>
@@ -55,7 +60,7 @@ function Headline({ s }: { s: Summary }) {
     <span className={s.untrusted ? "untrusted-value" : undefined} title={s.untrusted ? "untrusted results" : undefined}>
       {s.headline.map((h) => (
         <div key={h.variant}>
-          {h.metric}
+          {metricLabel(h.metric)}
           {s.headline.length > 1 && <> · {h.variant}</>}:{" "}
           <span className={`sig-${h.effect.direction}`}>{pct(h.effect.rel_effect)}</span>{" "}
           <span className="muted">

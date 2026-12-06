@@ -25,7 +25,7 @@ func TestParseLine(t *testing.T) {
 		}
 	}
 	e, err := parseLine(strings.Split(sample, "\n")[0])
-	if err != nil || e.topic != exposureTopic || e.key != "u1" || !e.arrival.Equal(time.UnixMicro(1793700000100000)) {
+	if err != nil || e.Topic != exposureTopic || e.Key != "u1" || !e.Arrival.Equal(time.UnixMicro(1793700000100000)) {
 		t.Fatalf("got %+v %v", e, err)
 	}
 }

@@ -2,6 +2,8 @@ go 1.26.0
 
 use (
 	./assignment
+	./guardrails
+	./replay
 	./proto
 	./resultsapi
 	./sdk/go

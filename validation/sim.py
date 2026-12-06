@@ -109,7 +109,8 @@ class Run:
     dropped_exposures: int
 
 
-assert METRICS == RAW_METRICS  # fastpath reads the simulator's metric codes
+# The fastpath reads the simulator's metric codes: they must be a prefix of RAW_METRICS.
+assert RAW_METRICS[: len(METRICS)] == METRICS
 
 
 def run(cfg: SimConfig, opts: Options | None = None, last_day_only: bool = False) -> Run:

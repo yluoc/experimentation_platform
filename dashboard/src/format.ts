@@ -1,5 +1,13 @@
 // Number formatting shared by the pages.
 import type { Num } from "./api";
+import catalog from "./metrics.json";
+
+const METRICS: Record<string, { display: string; type: string; kind: string }> = catalog;
+
+/** A metric's display name from the analysis catalogue (analysis/metrics.py). */
+export function metricLabel(name: string): string {
+  return METRICS[name]?.display ?? name;
+}
 
 /** Signed percentage of a fraction: 0.0361 -> "+3.61%". */
 export function pct(x: Num, digits = 2): string {

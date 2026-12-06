@@ -1,8 +1,8 @@
 """Simulator CLI.
 
-    uv run python -m simulator --config simulator/configs/e2e.toml --mode kafka \
-        --out data/runs/e2e
-    uv run python -m simulator --config simulator/configs/e2e.toml --mode parquet \
+    uv run python -m simulator --config validation/configs/e2e.toml --mode kafka \
+        --out data/runs/validation-e2e
+    uv run python -m simulator --config validation/configs/e2e.toml --mode parquet \
         --out data/runs/fast
 
 Modes:
@@ -10,7 +10,17 @@ Modes:
   parquet  write Parquet directly with the sink's own writer (no Kafka)
   tsv      only write events.tsv (debugging)
 
-Every run writes <out>/ground_truth.json, <out>/snapshot.json and <out>/experiments.json
+Live mode (real-time guardrails, docs/DESIGN.md §16):
+
+    uv run python -m simulator --realtime --experiments checkout_v2 --speed 10 \
+        --fault-start-after 15m --treatment-error-rate 0.05
+
+  runs live traffic now against the running assignment service: every request
+  gets its variant from the real Go SDK (bin/livesim), which emits exposures
+  and tagged request/error/latency_ms/crash events to Kafka. Faults hit only the
+  treatment of the first experiment (see --help with --realtime).
+
+Every batch run writes <out>/ground_truth.json, <out>/snapshot.json and <out>/experiments.json
 (the experiment registry the analysis reads; it carries no ground truth).
 """
 
@@ -36,7 +46,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--config", required=True, help="TOML config (see simulator/configs/)")
+    p.add_argument("--config", required=True, help="TOML config (e.g. validation/configs/e2e.toml)")
     p.add_argument("--mode", choices=("kafka", "parquet", "tsv"), default="parquet")
     p.add_argument("--out", required=True, help="run directory for ground_truth.json etc.")
     p.add_argument("--data-dir", help="Parquet root for --mode parquet (default <out>/data)")
@@ -72,6 +82,46 @@ def parse_args(argv=None) -> argparse.Namespace:
         "needs a higher one)",
     )
     return p.parse_args(argv)
+
+
+# --realtime flags -> bin/livesim flags. Durations are Go durations ("90s", "15m").
+REALTIME_FLAGS = {
+    "experiments": (str, "experiment keys evaluated per request, comma separated (required)"),
+    "speed": (float, "event-time speed multiplier (default 1: real time)"),
+    "rps": (int, "requests per wall-clock second (default 1000)"),
+    "users": (int, "distinct users (default 50000)"),
+    "duration": (str, "event-time duration (default 30m)"),
+    "max_wall": (str, "stop after this much wall time"),
+    "seed": (int, "random seed (default 1)"),
+    "report": (str, "JSONL report path (fault start, kill seen by the SDK, recovery)"),
+    "assignment": (str, "assignment gRPC address (default localhost:9090)"),
+    "brokers": (str, "Kafka brokers (default localhost:19092)"),
+    "fault_experiment": (str, "experiment whose treatment is faulted (default: the first)"),
+    "fault_start_after": (str, "event time until the faults start (default 10m)"),
+    "treatment_error_rate": (float, "fault: treatment error rate (baseline 0.01)"),
+    "treatment_latency_multiplier": (float, "fault: treatment latency multiplier"),
+    "treatment_crash_rate": (float, "fault: treatment crash rate (baseline 0.0005)"),
+    "control_degrade": (float, "fault: error rate for every request, control too (incident)"),
+    "drop_treatment_exposures": (float, "fault: share of treatment exposures dropped (SRM)"),
+    "exit_after_recovery": (str, "exit this long after the SDK sees the kill"),
+}
+
+
+def realtime_command(argv: list[str]) -> list[str]:
+    """Translate `--realtime ...` arguments into a bin/livesim command line."""
+    p = argparse.ArgumentParser(prog="python -m simulator --realtime")
+    p.add_argument("--realtime", action="store_true", required=True)
+    for name, (typ, help_) in REALTIME_FLAGS.items():
+        p.add_argument("--" + name.replace("_", "-"), type=typ, help=help_)
+    a = p.parse_args(argv)
+    if not a.experiments:
+        p.error("--experiments is required")
+    cmd = [str(gobin.binary("livesim"))]
+    for name in REALTIME_FLAGS:
+        v = getattr(a, name)
+        if v is not None:
+            cmd += ["-" + name.replace("_", "-"), str(v)]
+    return cmd
 
 
 def apply_overrides(cfg: config_mod.SimConfig, a: argparse.Namespace) -> config_mod.SimConfig:
@@ -128,6 +178,11 @@ def _us(s: str | None) -> int | None:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--realtime" in argv:
+        cmd = realtime_command(argv)
+        print("$ " + " ".join(cmd), file=sys.stderr)
+        return subprocess.call(cmd)
     a = parse_args(argv)
     cfg = apply_overrides(config_mod.load(a.config), a)
     out = Path(a.out)

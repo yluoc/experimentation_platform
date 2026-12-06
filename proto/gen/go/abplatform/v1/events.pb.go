@@ -140,8 +140,12 @@ type MetricEvent struct {
 	UnitId   string                 `protobuf:"bytes,3,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`
 	UnitType string                 `protobuf:"bytes,4,opt,name=unit_type,json=unitType,proto3" json:"unit_type,omitempty"`
 	// e.g. "sessions", "revenue", "clicks", "impressions", "latency_ms".
-	MetricName    string  `protobuf:"bytes,5,opt,name=metric_name,json=metricName,proto3" json:"metric_name,omitempty"`
-	Value         float64 `protobuf:"fixed64,6,opt,name=value,proto3" json:"value,omitempty"`
+	MetricName string  `protobuf:"bytes,5,opt,name=metric_name,json=metricName,proto3" json:"metric_name,omitempty"`
+	Value      float64 `protobuf:"fixed64,6,opt,name=value,proto3" json:"value,omitempty"`
+	// Experiments the unit is in when the event happens, from the SDK's local
+	// evaluation (client.Track). Optional: untagged events are joined to
+	// exposures on unit_id by the guardrail job (docs/DESIGN.md §16).
+	Assignments   []*Assignment `protobuf:"bytes,7,rep,name=assignments,proto3" json:"assignments,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -218,6 +222,74 @@ func (x *MetricEvent) GetValue() float64 {
 	return 0
 }
 
+func (x *MetricEvent) GetAssignments() []*Assignment {
+	if x != nil {
+		return x.Assignments
+	}
+	return nil
+}
+
+// Assignment tags a MetricEvent with one experiment the unit is in.
+type Assignment struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ExperimentId  int64                  `protobuf:"varint,1,opt,name=experiment_id,json=experimentId,proto3" json:"experiment_id,omitempty"`
+	Variant       string                 `protobuf:"bytes,2,opt,name=variant,proto3" json:"variant,omitempty"`
+	ConfigVersion int64                  `protobuf:"varint,3,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Assignment) Reset() {
+	*x = Assignment{}
+	mi := &file_abplatform_v1_events_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Assignment) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Assignment) ProtoMessage() {}
+
+func (x *Assignment) ProtoReflect() protoreflect.Message {
+	mi := &file_abplatform_v1_events_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Assignment.ProtoReflect.Descriptor instead.
+func (*Assignment) Descriptor() ([]byte, []int) {
+	return file_abplatform_v1_events_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Assignment) GetExperimentId() int64 {
+	if x != nil {
+		return x.ExperimentId
+	}
+	return 0
+}
+
+func (x *Assignment) GetVariant() string {
+	if x != nil {
+		return x.Variant
+	}
+	return ""
+}
+
+func (x *Assignment) GetConfigVersion() int64 {
+	if x != nil {
+		return x.ConfigVersion
+	}
+	return 0
+}
+
 var File_abplatform_v1_events_proto protoreflect.FileDescriptor
 
 const file_abplatform_v1_events_proto_rawDesc = "" +
@@ -231,7 +303,7 @@ const file_abplatform_v1_events_proto_rawDesc = "" +
 	"\rexperiment_id\x18\x05 \x01(\x03R\fexperimentId\x12\x19\n" +
 	"\blayer_id\x18\x06 \x01(\x03R\alayerId\x12\x18\n" +
 	"\avariant\x18\a \x01(\tR\avariant\x12%\n" +
-	"\x0econfig_version\x18\b \x01(\x03R\rconfigVersion\"\xc1\x01\n" +
+	"\x0econfig_version\x18\b \x01(\x03R\rconfigVersion\"\xfe\x01\n" +
 	"\vMetricEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12*\n" +
 	"\x02ts\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x02ts\x12\x17\n" +
@@ -239,7 +311,13 @@ const file_abplatform_v1_events_proto_rawDesc = "" +
 	"\tunit_type\x18\x04 \x01(\tR\bunitType\x12\x1f\n" +
 	"\vmetric_name\x18\x05 \x01(\tR\n" +
 	"metricName\x12\x14\n" +
-	"\x05value\x18\x06 \x01(\x01R\x05valueB\xa9\x01\n" +
+	"\x05value\x18\x06 \x01(\x01R\x05value\x12;\n" +
+	"\vassignments\x18\a \x03(\v2\x19.abplatform.v1.AssignmentR\vassignments\"r\n" +
+	"\n" +
+	"Assignment\x12#\n" +
+	"\rexperiment_id\x18\x01 \x01(\x03R\fexperimentId\x12\x18\n" +
+	"\avariant\x18\x02 \x01(\tR\avariant\x12%\n" +
+	"\x0econfig_version\x18\x03 \x01(\x03R\rconfigVersionB\xa9\x01\n" +
 	"\x11com.abplatform.v1B\vEventsProtoP\x01Z2abplatform/proto/gen/go/abplatform/v1;abplatformv1\xa2\x02\x03AXX\xaa\x02\rAbplatform.V1\xca\x02\rAbplatform\\V1\xe2\x02\x19Abplatform\\V1\\GPBMetadata\xea\x02\x0eAbplatform::V1b\x06proto3"
 
 var (
@@ -254,20 +332,22 @@ func file_abplatform_v1_events_proto_rawDescGZIP() []byte {
 	return file_abplatform_v1_events_proto_rawDescData
 }
 
-var file_abplatform_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_abplatform_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_abplatform_v1_events_proto_goTypes = []any{
 	(*ExposureEvent)(nil),         // 0: abplatform.v1.ExposureEvent
 	(*MetricEvent)(nil),           // 1: abplatform.v1.MetricEvent
-	(*timestamppb.Timestamp)(nil), // 2: google.protobuf.Timestamp
+	(*Assignment)(nil),            // 2: abplatform.v1.Assignment
+	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
 }
 var file_abplatform_v1_events_proto_depIdxs = []int32{
-	2, // 0: abplatform.v1.ExposureEvent.ts:type_name -> google.protobuf.Timestamp
-	2, // 1: abplatform.v1.MetricEvent.ts:type_name -> google.protobuf.Timestamp
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 0: abplatform.v1.ExposureEvent.ts:type_name -> google.protobuf.Timestamp
+	3, // 1: abplatform.v1.MetricEvent.ts:type_name -> google.protobuf.Timestamp
+	2, // 2: abplatform.v1.MetricEvent.assignments:type_name -> abplatform.v1.Assignment
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_abplatform_v1_events_proto_init() }
@@ -281,7 +361,7 @@ func file_abplatform_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_abplatform_v1_events_proto_rawDesc), len(file_abplatform_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

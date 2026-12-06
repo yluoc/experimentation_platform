@@ -4,32 +4,26 @@
 // through the sink's own batch package (fast mode). Both modes therefore
 // write the same schema and layout (DECISIONS.md D22).
 //
-// Input lines (timestamps are integer microseconds since the Unix epoch):
-//
-//	E <event_id> <ts> <arrival> <unit_id> <unit_type> <experiment_id> <layer_id> <variant> <config_version>
-//	M <event_id> <ts> <arrival> <unit_id> <unit_type> <metric_name> <value>
-//
-// <arrival> becomes the Kafka record timestamp (ingest time). It is later
-// than <ts> for events the simulator delivers late.
+// Input lines are package eventline's format. <arrival> becomes the Kafka
+// record timestamp (ingest time); it is later than <ts> for events the
+// simulator delivers late.
 package main
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
-	"google.golang.org/protobuf/proto"
 
 	"abplatform/sink/batch"
+	"abplatform/sink/eventline"
 )
 
 type summary struct {
@@ -86,36 +80,18 @@ func main() {
 	fmt.Println(string(b))
 }
 
+type event = eventline.Event
+
+const (
+	exposureTopic = eventline.ExposureTopic
+	metricTopic   = eventline.MetricTopic
+)
+
+func parseLine(line string) (*event, error) { return eventline.ParseLine(line) }
+
 // readEvents calls fn for every input line.
 func readEvents(in *bufio.Reader, fn func(e *event) error) error {
-	n := 0
-	for {
-		line, err := in.ReadSlice('\n')
-		if len(line) > 0 {
-			n++
-			e, perr := parseLine(strings.TrimRight(string(line), "\r\n"))
-			if perr != nil {
-				return fmt.Errorf("line %d: %w", n, perr)
-			}
-			if err := fn(e); err != nil {
-				return err
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
-	}
-}
-
-func encode(e *event) (*kgo.Record, error) {
-	v, err := proto.Marshal(e.msg)
-	if err != nil {
-		return nil, err
-	}
-	return &kgo.Record{Topic: e.topic, Key: []byte(e.key), Value: v, Timestamp: e.arrival}, nil
+	return eventline.Read(in, func(_ int, e *event) error { return fn(e) })
 }
 
 func toKafka(in *bufio.Reader, brokers []string) (summary, error) {
@@ -136,11 +112,11 @@ func toKafka(in *bufio.Reader, brokers []string) (summary, error) {
 	var firstErr atomic.Value
 	s := summary{Events: map[string]int64{}}
 	err = readEvents(in, func(e *event) error {
-		r, err := encode(e)
+		r, err := e.Record()
 		if err != nil {
 			return err
 		}
-		s.Events[e.topic]++
+		s.Events[e.Topic]++
 		cl.Produce(ctx, r, func(_ *kgo.Record, err error) {
 			if err != nil {
 				failed.Add(1)
@@ -161,65 +137,11 @@ func toKafka(in *bufio.Reader, brokers []string) (summary, error) {
 	return s, nil
 }
 
-type partKey struct {
-	topic string
-	p     int32
-}
-
 func toParquet(in *bufio.Reader, o batch.Options, partitions, maxRows int, firstOffset int64) (summary, error) {
-	type part struct {
-		buf  batch.Buffer
-		next int64
+	w := eventline.NewParquetWriter(o, partitions, maxRows, firstOffset)
+	if err := readEvents(in, w.Add); err != nil {
+		return summary{Events: w.Events, Files: w.Files}, err
 	}
-	parts := map[partKey]*part{}
-	partitioners := map[string]kgo.TopicPartitioner{}
-	s := summary{Events: map[string]int64{}}
-	flush := func(p *part) error {
-		files, err := p.buf.Flush()
-		s.Files += len(files)
-		return err
-	}
-	err := readEvents(in, func(e *event) error {
-		r, err := encode(e)
-		if err != nil {
-			return err
-		}
-		tpart := partitioners[e.topic]
-		if tpart == nil {
-			// The same partitioner franz-go uses when producing (Kafka's
-			// murmur2 of the key), so files land in the same partitions as
-			// in kafka mode.
-			tpart = kgo.StickyKeyPartitioner(nil).ForTopic(e.topic)
-			partitioners[e.topic] = tpart
-		}
-		k := partKey{e.topic, int32(tpart.Partition(r, partitions))} //nolint:gosec // < partitions
-		p := parts[k]
-		if p == nil {
-			buf, err := batch.NewBuffer(e.topic, k.p, o)
-			if err != nil {
-				return err
-			}
-			p = &part{buf: buf, next: firstOffset}
-			parts[k] = p
-		}
-		if _, err := p.buf.Add(&batch.Record{Topic: e.topic, Partition: k.p, Offset: p.next,
-			Timestamp: e.arrival, Key: r.Key, Value: r.Value}); err != nil {
-			return err
-		}
-		p.next++
-		s.Events[e.topic]++
-		if p.buf.Rows() >= maxRows {
-			return flush(p)
-		}
-		return nil
-	})
-	if err != nil {
-		return s, err
-	}
-	for _, p := range parts {
-		if err := flush(p); err != nil {
-			return s, err
-		}
-	}
-	return s, nil
+	err := w.Close()
+	return summary{Events: w.Events, Files: w.Files}, err
 }

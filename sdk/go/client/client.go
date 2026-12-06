@@ -16,12 +16,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"abplatform/sdk/eval"
 	"abplatform/sdk/exposure"
+	"abplatform/sdk/track"
 
 	abv1 "abplatform/proto/gen/go/abplatform/v1"
 )
@@ -37,6 +40,15 @@ type Options struct {
 	// ExposureSink receives exposures; nil disables exposure logging.
 	ExposureSink exposure.Sink
 	Exposure     exposure.Options
+
+	// MetricSink receives events from Track; nil disables Track.
+	MetricSink track.Sink
+	Metrics    track.Options
+	// TrackUnitType is the unit ID Track puts on events ("user_id").
+	TrackUnitType string
+	// Now is the clock for Track timestamps (default time.Now). Exposure
+	// timestamps use Exposure.Now.
+	Now func() time.Time
 
 	// Reconnect backoff: full jitter, uniform in [0, min(BackoffMax, BackoffBase*2^attempt)).
 	BackoffBase time.Duration // 100ms
@@ -55,6 +67,7 @@ type Client struct {
 	conn      *grpc.ClientConn
 	snap      atomic.Pointer[eval.Snapshot]
 	exposures *exposure.Logger
+	metrics   *track.Logger
 
 	connected atomic.Bool
 	updates   atomic.Int64
@@ -82,6 +95,12 @@ func New(opts Options) (*Client, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
+	if opts.TrackUnitType == "" {
+		opts.TrackUnitType = "user_id"
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.DialOptions == nil {
 		opts.DialOptions = []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	}
@@ -100,6 +119,16 @@ func New(opts Options) (*Client, error) {
 			eo.Log = opts.Log
 		}
 		c.exposures = exposure.New(opts.ExposureSink, eo)
+	}
+	if opts.MetricSink != nil {
+		mo := opts.Metrics
+		if mo.Registerer == nil {
+			mo.Registerer = opts.Registerer
+		}
+		if mo.Log == nil {
+			mo.Log = opts.Log
+		}
+		c.metrics = track.New(opts.MetricSink, mo)
 	}
 	if r := opts.Registerer; r != nil {
 		r.MustRegister(
@@ -134,6 +163,46 @@ func (c *Client) GetVariant(_ context.Context, key string, u eval.UnitContext) (
 		c.exposures.Log(a)
 	}
 	return a, in
+}
+
+// Track emits a metric event (e.g. "request", "error", "latency_ms",
+// "crash") for the unit, tagged with every experiment the unit is in under
+// the current snapshot. The assignments come from local evaluation and do
+// **not** log exposures: tracking a metric is not a point of use. The event's
+// unit_id is the unit's Options.TrackUnitType ID. It never blocks; it
+// reports false if the event was dropped (no sink, no unit ID, or a full queue).
+func (c *Client) Track(_ context.Context, u eval.UnitContext, metricName string, value float64) bool {
+	if c.metrics == nil {
+		return false
+	}
+	id := u.IDs[c.opts.TrackUnitType]
+	if id == "" {
+		return false
+	}
+	var buf [8]eval.Assignment
+	as := c.snap.Load().EvaluateInto(buf[:0], u)
+	ev := &abv1.MetricEvent{
+		Ts:         timestamppb.New(c.opts.Now()),
+		UnitId:     id,
+		UnitType:   c.opts.TrackUnitType,
+		MetricName: metricName,
+		Value:      value,
+	}
+	if len(as) > 0 {
+		ev.Assignments = make([]*abv1.Assignment, len(as))
+		for i, a := range as {
+			ev.Assignments[i] = &abv1.Assignment{ExperimentId: a.ExperimentID, Variant: a.Variant, ConfigVersion: a.ConfigVersion}
+		}
+	}
+	return c.metrics.Log(ev)
+}
+
+// MetricStats returns Track's counters (zero if Track is disabled).
+func (c *Client) MetricStats() track.Stats {
+	if c.metrics == nil {
+		return track.Stats{}
+	}
+	return c.metrics.Stats()
 }
 
 // Snapshot returns the current compiled snapshot (nil before the first one).
@@ -173,6 +242,11 @@ func (c *Client) Close(ctx context.Context) error {
 	err := c.conn.Close()
 	if c.exposures != nil {
 		if cerr := c.exposures.Close(ctx); cerr != nil {
+			err = cerr
+		}
+	}
+	if c.metrics != nil {
+		if cerr := c.metrics.Close(ctx); cerr != nil {
 			err = cerr
 		}
 	}

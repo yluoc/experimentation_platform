@@ -15,6 +15,9 @@ COPY sdk/go/go.mod sdk/go/go.sum sdk/go/
 COPY assignment/go.mod assignment/go.sum assignment/
 COPY sink/go.mod sink/go.sum sink/
 COPY resultsapi/go.mod resultsapi/go.sum resultsapi/
+# Every module in go.work must be present, even the ones not built here.
+COPY guardrails/go.mod guardrails/go.sum guardrails/
+COPY replay/go.mod replay/go.sum replay/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY proto proto
 COPY sdk sdk

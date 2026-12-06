@@ -58,6 +58,9 @@ func Handler(s *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /experiments/{id}/start", a.start)
 	mux.HandleFunc("POST /experiments/{id}/stop", a.stop)
 	mux.HandleFunc("POST /experiments/{id}/ramp", a.ramp)
+	mux.HandleFunc("PUT /experiments/{id}/guardrail-settings", a.guardrailSettings)
+	mux.HandleFunc("GET /experiments/{id}/guardrails", a.getGuardrails)
+	mux.HandleFunc("PUT /experiments/{id}/guardrails", a.putGuardrails)
 
 	mux.HandleFunc("GET /holdouts", a.listHoldouts)
 	mux.HandleFunc("POST /holdouts", a.createHoldout)
@@ -208,8 +211,56 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 	a.transition(w, r, a.s.Start)
 }
 
+// stop accepts an optional body {"reason": {...}} that is stored in the
+// audit entry (the guardrail bot sends the check and its numbers).
 func (a *api) stop(w http.ResponseWriter, r *http.Request) {
-	a.transition(w, r, a.s.Stop)
+	id, ok := a.id(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Reason json.RawMessage `json:"reason"`
+	}
+	if r.ContentLength != 0 && !a.decode(w, r, &body) {
+		return
+	}
+	e, pub, err := a.s.StopWithReason(r.Context(), actor(r), id, body.Reason)
+	a.respond(w, r, http.StatusOK, withVersion(e, pub), err)
+}
+
+func (a *api) guardrailSettings(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.id(w, r)
+	if !ok {
+		return
+	}
+	var body store.GuardrailSettings
+	if !a.decode(w, r, &body) {
+		return
+	}
+	e, err := a.s.SetGuardrailSettings(r.Context(), actor(r), id, body)
+	a.respond(w, r, http.StatusOK, e, err)
+}
+
+func (a *api) getGuardrails(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.id(w, r)
+	if !ok {
+		return
+	}
+	gs, err := a.s.EffectiveGuardrails(r.Context(), id)
+	a.respond(w, r, http.StatusOK, gs, err)
+}
+
+func (a *api) putGuardrails(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.id(w, r)
+	if !ok {
+		return
+	}
+	var body []store.Guardrail
+	if !a.decode(w, r, &body) {
+		return
+	}
+	gs, err := a.s.PutGuardrails(r.Context(), actor(r), id, body)
+	a.respond(w, r, http.StatusOK, gs, err)
 }
 
 func (a *api) transition(w http.ResponseWriter, r *http.Request,

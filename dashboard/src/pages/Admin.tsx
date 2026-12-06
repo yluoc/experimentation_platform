@@ -81,6 +81,7 @@ export function Admin() {
               <td>{layerKey.get(e.layer_id) ?? e.layer_id}</td>
               <td>
                 <span className={`status status-${e.status}`}>{e.status}</span>
+                {e.source === "imported" && <span className="status status-imported"> imported</span>}
               </td>
               <td>
                 {e.status === "stopped" ? (
@@ -116,6 +117,7 @@ function Actions({ e, onChange }: { e: AdminExperiment; onChange: () => void }) 
       setErr(message(x));
     }
   };
+  if (e.source === "imported") return <span className="muted">read-only (imported dataset)</span>;
   return (
     <div>
       {e.status === "draft" && <button onClick={run(() => api.start(e.id))}>Start</button>}

@@ -18,3 +18,5 @@ dashboard/dist
 dashboard/test-results
 dashboard/playwright-report
 dashboard/*.tsbuildinfo
+# Secrets (Kaggle token) never enter a build context.
+.env

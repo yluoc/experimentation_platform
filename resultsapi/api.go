@@ -38,6 +38,7 @@ type Config struct {
 //	GET /api/experiments/{id}/results?as_of=      scorecard rows (default: newest date)
 //	GET /api/experiments/{id}/timeseries?metric=  daily cumulative effect, CI, p, always-valid p
 //	GET /api/experiments/{id}/health              trust, freshness, units per variant per day vs split
+//	GET /api/experiments/{id}/live?minutes=       real-time guardrails: 1-minute windows, check status, kill timeline
 //	*   /api/admin/...                            proxied to the assignment admin API
 func Handler(c Config) http.Handler {
 	if c.Now == nil {
@@ -59,6 +60,7 @@ func Handler(c Config) http.Handler {
 	mux.HandleFunc("GET /api/experiments/{id}/results", a.results)
 	mux.HandleFunc("GET /api/experiments/{id}/timeseries", a.timeseries)
 	mux.HandleFunc("GET /api/experiments/{id}/health", a.health)
+	mux.HandleFunc("GET /api/experiments/{id}/live", a.live)
 	mux.Handle("/api/admin/", adminProxy(c.Admin, c.Log))
 	if c.Static != "" {
 		mux.Handle("/", http.FileServer(http.Dir(c.Static)))

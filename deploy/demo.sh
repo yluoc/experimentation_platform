@@ -4,18 +4,27 @@
 #  1. build the images (deploy/docker/), start Postgres + Redpanda
 #  2. reset: a fresh database $ABP_DEMO_DB, fresh topics and sink output
 #  3. migrate, start assignment service, sink, results API (+ dashboard), Dagster
-#  4. simulate 14 days of traffic for 3 experiments into Kafka
-#     (simulator/configs/demo.toml: a real effect, an A/A test, an SRM fault)
+#  4. adapt the three real datasets downloaded by `make datasets` (data/raw/,
+#     mounted read-only; Criteo sampled to 5%) and replay them into Kafka in
+#     event-time order
 #  5. wait until the sink has written and committed every record
-#  6. check the Parquet against the ground truth, register the experiments,
-#     run the Dagster job, print the primary-metric results
+#  6. register them as imported experiments, run the Dagster job and print
+#     the primary-metric results
 #  7. print the URLs
-# Needs Docker (with compose v2), bash and curl.
+# Needs Docker (with compose v2), bash and curl, and `make datasets` first
+# (it needs uv and Kaggle credentials). The simulator is not part of the demo
+# (D68); it drives `make validate` and the guardrail benches.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DB=${ABP_DEMO_DB:-abp_demo}
 export ABP_DEMO_DB=$DB
+found=$(find data/raw -mindepth 2 -maxdepth 2 -name '*.csv' 2>/dev/null | wc -l)
+if (( found == 0 )); then
+  echo "make demo uses the real datasets, and data/raw/ has none." >&2
+  echo "Run 'make datasets' first (Kaggle credentials; without them it prints manual download steps)." >&2
+  exit 1
+fi
 COMPOSE=(docker compose --progress quiet -f deploy/docker-compose.yml)
 GROUP=abp-sink-demo
 T0=$(date +%s)
@@ -57,8 +66,8 @@ wait_http http://localhost:8090/healthz "assignment service"
 wait_http http://localhost:8091/api/healthz "results API"
 wait_http http://localhost:9102/metrics "sink"
 
-phase "simulate 14 days -> Kafka"
-"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh simulate
+phase "adapt the real datasets, replay -> Kafka"
+"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh datasets
 
 phase "sink: wait until every record is in Parquet"
 # The sink commits offsets only after the Parquet files holding those records
@@ -85,19 +94,19 @@ done
 curl -s http://localhost:9102/metrics | grep -E '^abp_sink_(rows|files)_written_total' |
   awk '{split($1, a, "{"); s[a[1]] += $2} END {for (k in s) printf "  %s %d\n", k, s[k]}'
 
-phase "check, register, Dagster job"
-"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh analyze
+phase "register, Dagster job"
+"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh datasets-analyze
 
 phase done
 echo
 echo "== make demo: $(( $(date +%s) - T0 )) s"
 printf '  %s\n' "${TIMES[@]}"
+echo
 cat <<EOF
-
-Dashboard:     http://localhost:8091/
-  home_feed       real effect (+3% sessions)     -> significant win
-  checkout_copy   A/A test                        -> no significant difference
-  search_ranking  5% of treatment exposures lost  -> red SRM banner, untrusted
+Dashboard:     http://localhost:8091/   (three imported real experiments)
+  hillstrom      e-mail campaign, 3 arms        -> both e-mails raise spend, visits, conversion
+  cookie_cats    first gate at level 30 vs 40   -> gate_40 lowers day-7 retention; SRM p ~0.009
+  criteo_uplift  ads vs a 15% holdout (5% sample) -> more visits and conversions
 Dagster UI:    http://localhost:3000/   (the run is under Runs)
 Admin API:     http://localhost:8090/experiments
 Stop with:     make demo-down

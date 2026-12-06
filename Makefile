@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-GO_MODULES := proto sdk/go assignment sink resultsapi
+GO_MODULES := proto sdk/go assignment sink resultsapi guardrails replay
 COMPOSE    := docker compose -f deploy/docker-compose.yml
 GOBIN      ?= $(shell go env GOPATH 2>/dev/null)/bin
 export PATH := $(GOBIN):$(PATH)
@@ -49,7 +49,7 @@ proto-check: proto ## Fail if generated code is out of date with the .proto file
 	git diff --exit-code -- proto/gen
 	@test -z "$$(git ls-files --others --exclude-standard proto/gen)" || { echo "untracked generated files in proto/gen"; exit 1; }
 
-GO_PKGS := ./proto/... ./sdk/go/... ./assignment/... ./sink/... ./resultsapi/...
+GO_PKGS := ./proto/... ./sdk/go/... ./assignment/... ./sink/... ./resultsapi/... ./guardrails/... ./replay/...
 
 # Integration tests use the compose stack (`make up`). Each test creates and
 # drops its own database, so they never touch the abplatform database.
@@ -94,6 +94,7 @@ bench: ## Phase 1 benchmarks + config propagation latency -> docs/results/phase1
 .PHONY: vectors
 vectors: ## Regenerate golden test vectors in testdata/ (Python reference implementation)
 	uv run python testdata/gen_vectors.py
+	uv run python testdata/gen_guardrail_vectors.py
 
 .PHONY: vectors-check
 vectors-check: vectors ## Fail if committed golden vectors differ from a fresh generation
@@ -102,13 +103,19 @@ vectors-check: vectors ## Fail if committed golden vectors differ from a fresh g
 # ---- phase 2: event pipeline and simulator ----
 
 .PHONY: bins
-bins: ## Build Go helper binaries into bin/ (assign, emit, pqcheck, sink, pipebench)
+bins: ## Build Go binaries into bin/ (assign, emit, pqcheck, sink, pipebench, guardrails, livesim, gbench, replay, servers)
 	@mkdir -p bin
 	go build -o bin/assign ./sdk/go/cmd/assign
+	go build -o bin/assignment-server ./assignment/cmd/assignment
+	go build -o bin/resultsapi ./resultsapi/cmd/resultsapi
+	go build -o bin/guardrails ./guardrails/cmd/guardrails
+	go build -o bin/livesim ./guardrails/cmd/livesim
+	go build -o bin/gbench ./guardrails/cmd/gbench
 	go build -o bin/emit ./sink/cmd/emit
 	go build -o bin/pqcheck ./sink/cmd/pqcheck
 	go build -o bin/sink ./sink/cmd/sink
 	go build -o bin/pipebench ./sink/cmd/pipebench
+	go build -o bin/replay ./replay/cmd/replay
 
 .PHONY: topics
 topics: ## Create Kafka topics exposures.v1, metrics.v1 (6 partitions) and deadletter.v1 (needs `make up`)
@@ -118,85 +125,21 @@ topics: ## Create Kafka topics exposures.v1, metrics.v1 (6 partitions) and deadl
 run-sink: bins ## Run the Kafka -> Parquet sink into data/ (metrics on :9102)
 	bin/sink -out data
 
-SIM_CONFIG ?= simulator/configs/e2e.toml
-FAST_RUN   := data/runs/fast
-
-.PHONY: simulate
-simulate: bins ## Simulator fast path: Parquet written directly (no Kafka) to data/runs/fast/data, then verified
-	rm -rf -- $(FAST_RUN)
-	uv run python -m simulator --config $(SIM_CONFIG) --mode parquet --out $(FAST_RUN) $(SIM_FLAGS)
-	bin/pqcheck -data $(FAST_RUN)/data -ground-truth $(FAST_RUN)/ground_truth.json > $(FAST_RUN)/pqcheck.json
-	@echo "pqcheck OK ($(FAST_RUN)/pqcheck.json)"
-
-.PHONY: simulate-e2e
-simulate-e2e: bins ## Simulator -> Kafka -> sink -> Parquet in data/e2e, verified against ground truth (needs `make up`)
-	CONFIG=$(SIM_CONFIG) deploy/simulate-e2e.sh
-
-PIPE_OUT := docs/results/phase2-pipeline.txt
+BENCH_PIPE_OUT := docs/results/phase2-pipeline.txt
 
 .PHONY: bench-pipeline
-bench-pipeline: bins ## Sink throughput + produce->Parquet latency + e2e/direct runs -> docs/results/phase2-pipeline.txt (needs `make up`)
+bench-pipeline: bins ## Sink throughput + produce->Parquet latency -> docs/results/phase2-pipeline.txt (needs `make up`)
 	@mkdir -p docs/results
 	@{ echo "# Phase 2 pipeline measurements, produced by: make bench-pipeline"; \
 	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
 	   echo "# $$(go version)"; \
 	   echo "# cpu: $$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')  logical cpus: $$(nproc)"; \
 	   echo "# os: $$(uname -sr); Redpanda in Docker (--smp=1 --memory=1G), single node"; \
-	   echo "# filesystems: /tmp (pipebench output) $$(df -T /tmp | tail -1 | awk '{print $$2}'), repo (e2e/direct output) $$(df -T . | tail -1 | awk '{print $$2}')"; \
-	   echo; } > $(PIPE_OUT)
-	@echo '$$ bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s' | tee -a $(PIPE_OUT)
-	bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s | tee -a $(PIPE_OUT)
-	@echo | tee -a $(PIPE_OUT)
-	@echo '$$ make simulate-e2e   # e2e.toml: 90k users, 28 days of history replayed through Kafka' | tee -a $(PIPE_OUT)
-	$(MAKE) --no-print-directory simulate-e2e
-	@uv run python deploy/summarize_run.py data/runs/e2e | tee -a $(PIPE_OUT)
-	@echo | tee -a $(PIPE_OUT)
-	@echo '$$ make simulate   # same config, Parquet written directly (no Kafka, no fsync)' | tee -a $(PIPE_OUT)
-	$(MAKE) --no-print-directory simulate
-	@uv run python deploy/summarize_run.py $(FAST_RUN) | tee -a $(PIPE_OUT)
-	@echo | tee -a $(PIPE_OUT)
-	@echo '$$ make simulate SIM_FLAGS=--fsync   # same, but fsync every file and directory like the sink does' | tee -a $(PIPE_OUT)
-	$(MAKE) --no-print-directory simulate SIM_FLAGS=--fsync
-	@uv run python deploy/summarize_run.py $(FAST_RUN) | tee -a $(PIPE_OUT)
-	@echo "wrote $(PIPE_OUT)"
-
-# ---- phase 3: analysis engine ----
-
-DATE         ?= 2026-11-29
-ANALYZE_RUN  ?= $(FAST_RUN)
-ANALYZE_DATA ?= $(ANALYZE_RUN)/data
-
-.PHONY: analyze
-analyze: migrate ## Spark suffstats + stats for DATE -> <run>/results and Postgres `results` (needs `make up`, simulator output)
-	DATABASE_URL=$(TEST_DATABASE_URL) uv run python -m analysis --data $(ANALYZE_DATA) \
-		--registry $(ANALYZE_RUN)/experiments.json --date $(DATE) --out $(ANALYZE_RUN)/results
-
-DELTA_OUT   := docs/results/phase3-delta-vs-bootstrap.txt
-ANALYSIS_OUT := docs/results/phase3-analysis.txt
-
-.PHONY: delta-bootstrap
-delta-bootstrap: ## Ratio metric: delta method vs bootstrap, naive per-impression coverage -> docs/results/phase3-delta-vs-bootstrap.txt
-	@mkdir -p docs/results
-	@{ echo "# Phase 3: delta method vs bootstrap, produced by: make delta-bootstrap"; \
-	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
-	   echo '$$ uv run python -m analysis.checks.delta_vs_bootstrap'; echo; } > $(DELTA_OUT)
-	uv run python -m analysis.checks.delta_vs_bootstrap | tee -a $(DELTA_OUT)
-
-.PHONY: analyze-report
-analyze-report: bins ## make simulate + make analyze + comparison with ground truth -> docs/results/phase3-analysis.txt (needs `make up`)
-	$(MAKE) --no-print-directory simulate
-	$(MAKE) --no-print-directory analyze ANALYZE_RUN=$(FAST_RUN) DATE=$(DATE)
-	@mkdir -p docs/results
-	@{ echo "# Phase 3: analysis of simulator output vs ground truth, produced by: make analyze-report"; \
-	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
-	   echo "# config: $(SIM_CONFIG); as-of date $(DATE); estimates are relative lifts (treatment/control − 1)"; \
-	   echo "# z = (estimate − truth)/SE; cov = 95% CI contains the true effect; var.red = CUPED variance reduction"; \
-	   echo; \
-	   echo '$$ cat $(FAST_RUN)/results/date=$(DATE)/summary.json'; cat $(FAST_RUN)/results/date=$(DATE)/summary.json; echo; \
-	   echo '$$ uv run python -m analysis.report --results $(FAST_RUN)/results --ground-truth $(FAST_RUN)/ground_truth.json --date $(DATE)'; \
-	 } > $(ANALYSIS_OUT)
-	uv run python -m analysis.report --results $(FAST_RUN)/results --ground-truth $(FAST_RUN)/ground_truth.json --date $(DATE) | tee -a $(ANALYSIS_OUT)
-	@echo "wrote $(ANALYSIS_OUT)"
+	   echo "# filesystem: /tmp (pipebench output) $$(df -T /tmp | tail -1 | awk '{print $$2}')"; \
+	   echo; } > $(BENCH_PIPE_OUT)
+	@echo '$$ bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s' | tee -a $(BENCH_PIPE_OUT)
+	bin/pipebench -events 2000000 -runs 3 -latency-rate 20000 -latency-duration 30s -max-age 1s | tee -a $(BENCH_PIPE_OUT)
+	@echo "wrote $(BENCH_PIPE_OUT)"
 
 # ---- phase 4: validation suite ----
 
@@ -232,14 +175,13 @@ PIPE_DB     ?= $(TEST_DATABASE_URL)
 PIPE_ENV     = DAGSTER_HOME=$(DAGSTER_DIR) ABP_DATA_ROOT=$(PIPE_RUN)/data \
 	ABP_REGISTRY=$(PIPE_RUN)/experiments.json ABP_RESULTS_ROOT=$(PIPE_RUN)/pipeline \
 	ABP_DATABASE_URL=$(PIPE_DB) ABP_ALERT_WEBHOOK=http://127.0.0.1:8765/
-PIPE_OUT    := docs/results/phase5-pipeline
 
 .PHONY: dagster-home
 dagster-home:
 	@mkdir -p $(DAGSTER_DIR) && cp deploy/dagster.yaml $(DAGSTER_DIR)/dagster.yaml
 
 .PHONY: dagster
-dagster: dagster-home migrate ## Dagster UI on :3000 over PIPE_RUN (default data/runs/pipeline; needs `make up`)
+dagster: dagster-home migrate ## Dagster UI on :3000 over PIPE_RUN=<run dir with data/ and experiments.json> (needs `make up`)
 	$(PIPE_ENV) uv run dagster dev -m orchestration.definitions -p 3000
 
 .PHONY: webhook
@@ -251,38 +193,17 @@ backfill: dagster-home migrate ## Run the daily job for START..END plus every la
 	@test -n "$(START)" -a -n "$(END)" || { echo "usage: make backfill START=YYYY-MM-DD END=YYYY-MM-DD"; exit 1; }
 	$(PIPE_ENV) uv run python -m orchestration backfill --start $(START) --end $(END)
 
-.PHONY: pipeline-demo
-pipeline-demo: bins dagster-home migrate ## 14-day simulated run through Dagster, with late data -> docs/results/phase5-pipeline/ (needs `make up`)
-	@mkdir -p $(PIPE_OUT)
-	@{ echo "# Phase 5 pipeline demo, produced by: make pipeline-demo (deploy/pipeline-demo.sh)"; \
-	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
-	   echo "# cpu: $$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')  logical cpus: $$(nproc)"; \
-	   echo "# results also loaded into $(PIPE_DB)"; \
-	 } > $(PIPE_OUT)/run.txt
-	set -o pipefail; $(PIPE_ENV) RUN=$(PIPE_RUN) OUT=$(PIPE_OUT) deploy/pipeline-demo.sh 2>&1 | tee -a $(PIPE_OUT)/run.txt
-
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
 	DATABASE_URL=$(TEST_DATABASE_URL) go run ./assignment/cmd/assignment
 
 # ---------------------------------------------------------------- phase 6: results API + dashboard
-DASH_RUN ?= data/runs/dashboard
 NODE_BIN ?= $(HOME)/.local/opt/node/bin
 NPM       = PATH=$(NODE_BIN):$$PATH npm --prefix dashboard
-
-.PHONY: dashboard-data
-dashboard-data: bins dagster-home migrate ## Simulated run (phase 5 + an SRM-faulted experiment) -> Postgres results (needs `make up`)
-	DAGSTER_HOME=$(DAGSTER_DIR) ABP_DATABASE_URL=$(TEST_DATABASE_URL) RUN=$(DASH_RUN) deploy/dashboard-data.sh
 
 .PHONY: run-resultsapi
 run-resultsapi: ## Results API on :8091 (proxies /admin/ to the assignment service on :8090)
 	DATABASE_URL=$(TEST_DATABASE_URL) go run ./resultsapi/cmd/resultsapi -http :8091 -admin http://127.0.0.1:8090
-
-.PHONY: dashboard-truth
-dashboard-truth: ## Results API output vs simulator ground truth -> docs/results/phase6-dashboard-truth.txt (needs `make dashboard-data`)
-	go build -o bin/resultsapi ./resultsapi/cmd/resultsapi
-	@mkdir -p docs/results
-	set -o pipefail; DATABASE_URL=$(TEST_DATABASE_URL) RUN=$(DASH_RUN) deploy/dashboard-truth.sh | tee docs/results/phase6-dashboard-truth.txt
 
 .PHONY: dashboard-install
 dashboard-install: ## npm ci for the dashboard (Node from $(NODE_BIN))
@@ -298,13 +219,15 @@ test-dashboard: ## Type-check and run the dashboard component tests (Vitest)
 	$(NPM) run typecheck
 	$(NPM) test
 
+E2E_DATABASE_URL ?= postgres://abp:abp@localhost:5432/abp_demo
+
 .PHONY: dashboard-e2e
-dashboard-e2e: migrate ## Playwright smoke test + screenshots -> docs/screenshots/ (needs `make up` and `make dashboard-data`)
+dashboard-e2e: ## Playwright smoke test + screenshots -> docs/screenshots/ (on the `make demo` database)
 	go build -o bin/resultsapi ./resultsapi/cmd/resultsapi
 	go build -o bin/assignment-server ./assignment/cmd/assignment
 	$(NPM) run build
 	@mkdir -p docs/screenshots
-	PATH=$(NODE_BIN):$$PATH DATABASE_URL=$(TEST_DATABASE_URL) npm --prefix dashboard run e2e
+	PATH=$(NODE_BIN):$$PATH DATABASE_URL=$(E2E_DATABASE_URL) npm --prefix dashboard run e2e
 
 .PHONY: test-py
 test-py: bins
@@ -329,7 +252,7 @@ TRIVY_ARGS  ?= --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-prog
 NIGHTLY_OUT := data/validation-nightly
 
 .PHONY: demo
-demo: ## Whole platform on docker compose: build, 3 experiments x 14 days through Kafka + Dagster, print the dashboard URL
+demo: ## Whole platform on docker compose: the 3 real datasets (make datasets first) through Kafka + Dagster, print the dashboard URL
 	deploy/demo.sh
 
 .PHONY: demo-down
@@ -351,7 +274,7 @@ scan: ## Trivy scan of the images (fixable HIGH/CRITICAL fail; pipeline image: O
 	exit $$fail
 
 .PHONY: k3d-up
-k3d-up: ## k3d cluster + Helm chart (deploy/helm/abplatform) + seed data; dashboard on http://localhost:8088
+k3d-up: ## k3d cluster + Helm chart (deploy/helm/abplatform), no demo data; dashboard on http://localhost:8088
 	deploy/k3d-up.sh
 
 .PHONY: k3d-down
@@ -375,3 +298,50 @@ proto-breaking: ## buf breaking: protos vs PROTO_AGAINST (default: the main bran
 validate-nightly: ## Reduced validation: the A/A check only (2,000 runs); fails if an FPR CI misses 0.05
 	uv run python -m validation run --only aa --out $(NIGHTLY_OUT)
 	uv run python -m validation check-aa --out $(NIGHTLY_OUT)
+
+# ---------------------------------------------------------------- phase 10: real-time guardrails and auto-kill
+GUARD_OUT ?= docs/results/guardrails
+
+.PHONY: run-guardrails
+run-guardrails: bins migrate ## Streaming guardrail job (Kafka -> engine -> Postgres + auto-kill; metrics on :9103; needs `make up`)
+	bin/guardrails -db $(TEST_DATABASE_URL) -webhook http://127.0.0.1:8765/
+
+.PHONY: guardrail-bench
+guardrail-bench: bins migrate topics ## False-kill rate, power, time to kill (TRIALS=20) and incident guard -> docs/results/guardrails (needs `make up`)
+	DATABASE_URL=$(TEST_DATABASE_URL) OUT=$(GUARD_OUT) deploy/guardrail-bench.sh
+
+.PHONY: guardrail-demo
+guardrail-demo: bins migrate topics ## Live demo: a treatment starts failing, the guardrail kills it; dashboard on :8091 (needs `make up`)
+	DATABASE_URL=$(TEST_DATABASE_URL) deploy/guardrail-demo.sh
+
+# ---------------------------------------------------------------- phase 11: real datasets
+DATASET_KEYS ?= hillstrom cookie_cats criteo_uplift
+
+.PHONY: datasets
+datasets: ## Download (kagglehub; KAGGLE_API_TOKEN or ~/.kaggle) + verify SHA-256, adapt, profile; prints manual steps if no credentials
+	@# Credentials stay in the environment: .env (gitignored) is loaded if present.
+	set -a; [[ ! -f .env ]] || . ./.env; set +a; uv run python -m datasets download $(DATASET_KEYS)
+	uv run python -m datasets adapt $(DATASET_KEYS)
+	uv run python -m datasets adapt criteo_uplift --sample 0.05
+	uv run python -m datasets profile $(DATASET_KEYS)
+	uv run python -m datasets profile criteo_uplift --sample 0.05
+
+.PHONY: datasets-check
+datasets-check: bins ## Direct-mode replay -> Spark analysis vs the pandas reference, per dataset -> docs/results/datasets/check_*.txt
+	deploy/datasets-check.sh
+
+.PHONY: datasets-kafka
+datasets-kafka: bins topics ## Kafka-mode replay -> sink -> analysis; must equal direct mode -> docs/results/datasets/kafka_vs_direct_*.txt (needs `make up`)
+	deploy/datasets-kafka.sh
+
+.PHONY: datasets-replay-bench
+datasets-replay-bench: bins topics ## Replay + sink throughput on the full Criteo dataset -> docs/results/datasets/replay.txt (needs `make up`)
+	deploy/datasets-replay-bench.sh
+
+.PHONY: datasets-realchecks
+datasets-realchecks: ## Placebo A/A, semi-synthetic lift recovery, delta vs bootstrap -> docs/results/datasets/realchecks.json
+	uv run python -m datasets realchecks
+
+.PHONY: datasets-fixtures
+datasets-fixtures: ## Regenerate the ~1,000-row CI fixtures in datasets/fixtures/ (Hillstrom: real sample; others synthetic)
+	uv run python -m datasets fixtures

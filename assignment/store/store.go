@@ -384,13 +384,15 @@ func (s *Store) ListExperiments(ctx context.Context, status string) ([]Experimen
 func getExperiment(ctx context.Context, q querier, id int64, forUpdate bool) (Experiment, error) {
 	var e Experiment
 	sql := `SELECT id, key, layer_id, salt, unit_type, status, owner, description, hypothesis,
-	               COALESCE(primary_metric, ''), guardrails, started_at, stopped_at, created_at, updated_at
+	               COALESCE(primary_metric, ''), guardrails, started_at, stopped_at, created_at, updated_at,
+	               auto_kill_enabled, dry_run, source
 	        FROM experiments WHERE id = $1`
 	if forUpdate {
 		sql += " FOR UPDATE"
 	}
 	err := q.QueryRow(ctx, sql, id).Scan(&e.ID, &e.Key, &e.LayerID, &e.Salt, &e.UnitType, &e.Status, &e.Owner,
-		&e.Description, &e.Hypothesis, &e.PrimaryMetric, &e.Guardrails, &e.StartedAt, &e.StoppedAt, &e.CreatedAt, &e.UpdatedAt)
+		&e.Description, &e.Hypothesis, &e.PrimaryMetric, &e.Guardrails, &e.StartedAt, &e.StoppedAt, &e.CreatedAt, &e.UpdatedAt,
+		&e.AutoKillEnabled, &e.DryRun, &e.Source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -467,6 +469,9 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 	err := s.write(ctx, func(tx pgx.Tx) error {
 		before, err := getExperiment(ctx, tx, id, true)
 		if err != nil {
+			return err
+		}
+		if err := refuseImported(before); err != nil {
 			return err
 		}
 		in.Guardrails = guardrailsOr(in.Guardrails, before.Guardrails)
@@ -581,6 +586,9 @@ func (s *Store) Ramp(ctx context.Context, actor string, id int64, alloc []ramp.R
 	if err != nil {
 		return cur, nil, err
 	}
+	if err := refuseImported(cur); err != nil {
+		return cur, nil, err
+	}
 	if cur.Status != StatusRunning {
 		return cur, nil, conflict("ramp applies to running experiments; %q is %s (edit the draft with PUT instead)", cur.Key, cur.Status)
 	}
@@ -594,6 +602,9 @@ func (s *Store) DeleteExperiment(ctx context.Context, actor string, id int64) er
 	return s.write(ctx, func(tx pgx.Tx) error {
 		before, err := getExperiment(ctx, tx, id, true)
 		if err != nil {
+			return err
+		}
+		if err := refuseImported(before); err != nil {
 			return err
 		}
 		if before.Status != StatusDraft {
@@ -625,7 +636,16 @@ func (s *Store) Start(ctx context.Context, actor string, id int64) (Experiment, 
 
 // Stop ends a running experiment, releases its buckets and publishes.
 func (s *Store) Stop(ctx context.Context, actor string, id int64) (Experiment, *Published, error) {
-	return s.transition(ctx, actor, id, "experiment.stop", func(ctx context.Context, tx pgx.Tx, e Experiment) error {
+	return s.StopWithReason(ctx, actor, id, nil)
+}
+
+// StopWithReason is Stop with a structured reason (any JSON object) recorded
+// in the audit entry, e.g. the guardrail check that triggered an auto-kill.
+func (s *Store) StopWithReason(ctx context.Context, actor string, id int64, reason json.RawMessage) (Experiment, *Published, error) {
+	if len(reason) > 0 && !json.Valid(reason) {
+		return Experiment{}, nil, invalid("reason is not valid JSON")
+	}
+	return s.transitionWithReason(ctx, actor, id, "experiment.stop", reason, func(ctx context.Context, tx pgx.Tx, e Experiment) error {
 		if e.Status != StatusRunning {
 			return conflict("only running experiments can be stopped; %q is %s", e.Key, e.Status)
 		}
@@ -639,11 +659,19 @@ func (s *Store) Stop(ctx context.Context, actor string, id int64) (Experiment, *
 
 func (s *Store) transition(ctx context.Context, actor string, id int64, action string,
 	apply func(context.Context, pgx.Tx, Experiment) error) (Experiment, *Published, error) {
+	return s.transitionWithReason(ctx, actor, id, action, nil, apply)
+}
+
+func (s *Store) transitionWithReason(ctx context.Context, actor string, id int64, action string, reason json.RawMessage,
+	apply func(context.Context, pgx.Tx, Experiment) error) (Experiment, *Published, error) {
 	var out Experiment
 	var pub *Published
 	err := s.write(ctx, func(tx pgx.Tx) error {
 		before, err := getExperiment(ctx, tx, id, true)
 		if err != nil {
+			return err
+		}
+		if err := refuseImported(before); err != nil {
 			return err
 		}
 		if err := apply(ctx, tx, before); err != nil {
@@ -657,7 +685,7 @@ func (s *Store) transition(ctx context.Context, actor string, id int64, action s
 		if out, err = getExperiment(ctx, tx, id, false); err != nil {
 			return err
 		}
-		return audit(ctx, tx, actor, action, "experiment", id, before, out, &v)
+		return auditWithReason(ctx, tx, actor, action, "experiment", id, before, out, &v, reason)
 	})
 	return out, pub, err
 }
@@ -923,6 +951,12 @@ func latestSnapshot(ctx context.Context, q querier) (*abv1.ConfigSnapshot, error
 
 func audit(ctx context.Context, tx pgx.Tx, actor, action, entityType string, entityID int64,
 	before, after any, version *int64) error {
+	return auditWithReason(ctx, tx, actor, action, entityType, entityID, before, after, version, nil)
+}
+
+// auditWithReason also records a structured reason (nil for none).
+func auditWithReason(ctx context.Context, tx pgx.Tx, actor, action, entityType string, entityID int64,
+	before, after any, version *int64, reason json.RawMessage) error {
 	enc := func(v any) (*string, error) {
 		if v == nil {
 			return nil, nil
@@ -943,9 +977,9 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, entityType string, ent
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO audit_log (actor, action, entity_type, entity_id, before, after, config_version)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)`,
-		actor, action, entityType, entityID, b, a, version)
+		INSERT INTO audit_log (actor, action, entity_type, entity_id, before, after, config_version, reason)
+		VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8::jsonb)`,
+		actor, action, entityType, entityID, b, a, version, nullJSON(reason))
 	return err
 }
 
@@ -955,7 +989,7 @@ func (s *Store) ListAudit(ctx context.Context, entityType string, entityID int64
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, ts, actor, action, entity_type, entity_id, before::text, after::text, config_version
+		SELECT id, ts, actor, action, entity_type, entity_id, before::text, after::text, config_version, reason::text
 		FROM audit_log
 		WHERE ($1 = '' OR entity_type = $1) AND ($2 = 0 OR entity_id = $2)
 		ORDER BY id DESC LIMIT $3`, entityType, entityID, limit)
@@ -964,8 +998,11 @@ func (s *Store) ListAudit(ctx context.Context, entityType string, entityID int64
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditEntry, error) {
 		var e AuditEntry
-		var before, after *string
-		err := r.Scan(&e.ID, &e.TS, &e.Actor, &e.Action, &e.EntityType, &e.EntityID, &before, &after, &e.ConfigVersion)
+		var before, after, reason *string
+		err := r.Scan(&e.ID, &e.TS, &e.Actor, &e.Action, &e.EntityType, &e.EntityID, &before, &after, &e.ConfigVersion, &reason)
+		if reason != nil {
+			e.Reason = json.RawMessage(*reason)
+		}
 		if before != nil {
 			e.Before = json.RawMessage(*before)
 		}
@@ -983,4 +1020,12 @@ func guardrailsOr(g, def []string) []string {
 		return slices.Clone(def)
 	}
 	return g
+}
+
+func nullJSON(b json.RawMessage) *string {
+	if len(b) == 0 {
+		return nil
+	}
+	s := string(b)
+	return &s
 }

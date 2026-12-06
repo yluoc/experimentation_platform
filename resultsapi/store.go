@@ -65,12 +65,12 @@ type store struct{ pool *pgxpool.Pool }
 func (s store) summaries(ctx context.Context, id int64) ([]Summary, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.key, e.status, e.owner, l.key, e.description, e.hypothesis,
-		       COALESCE(e.primary_metric, ''), e.guardrails, e.started_at, e.stopped_at
+		       COALESCE(e.primary_metric, ''), e.guardrails, e.started_at, e.stopped_at, e.source
 		FROM experiments e JOIN layers l ON l.id = e.layer_id
 		WHERE $1 = 0 OR e.id = $1
 		UNION ALL
 		SELECT r.experiment_id, min(r.experiment_key), 'unregistered', '', '', '', '',
-		       COALESCE(min(r.metric) FILTER (WHERE r.metric_role = 'primary'), ''), '{}'::text[], NULL, NULL
+		       COALESCE(min(r.metric) FILTER (WHERE r.metric_role = 'primary'), ''), '{}'::text[], NULL, NULL, 'native'
 		FROM results r
 		WHERE ($1 = 0 OR r.experiment_id = $1)
 		  AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.id = r.experiment_id)
@@ -82,7 +82,7 @@ func (s store) summaries(ctx context.Context, id int64) ([]Summary, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Summary, error) {
 		var x Summary
 		err := r.Scan(&x.ID, &x.Key, &x.Status, &x.Owner, &x.Layer, &x.Description, &x.Hypothesis,
-			&x.PrimaryMetric, &x.Guardrails, &x.StartedAt, &x.StoppedAt)
+			&x.PrimaryMetric, &x.Guardrails, &x.StartedAt, &x.StoppedAt, &x.Source)
 		x.StartedAt, x.StoppedAt = utc(x.StartedAt), utc(x.StoppedAt)
 		return x, err
 	})

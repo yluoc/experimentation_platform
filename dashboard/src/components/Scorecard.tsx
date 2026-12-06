@@ -1,5 +1,5 @@
 import type { Num, Row } from "../api";
-import { num, pct, pval, share } from "../format";
+import { metricLabel, num, pct, pval, share } from "../format";
 
 export interface Cells {
   controlMean: Num;
@@ -50,6 +50,11 @@ export function liftClass(r: Row, c: Cells): string {
   return `sig-${c.direction}`;
 }
 
+/** Two decimals below 1% so a real but tiny reduction (0.04%) is not shown as 0.0%. */
+export function vrDigits(vr: Num): number {
+  return vr !== null && Math.abs(vr) < 0.01 ? 2 : 1;
+}
+
 export function direction(lo: Num, hi: Num): Cells["direction"] {
   if (lo !== null && lo > 0) return "positive";
   if (hi !== null && hi < 0) return "negative";
@@ -78,6 +83,10 @@ export function Scorecard({
   onCupedChange: (on: boolean) => void;
 }) {
   const treat = rows.filter((r) => !r.is_control);
+  // CUPED needs pre-period data; without any (e.g. Cookie Cats: no history
+  // before install) every mean metric stays raw. Say so instead of hiding it.
+  const means = treat.filter((r) => r.metric_kind === "mean");
+  const noPre = means.length > 0 && means.every((r) => r.cuped_rel_effect === null);
   const alpha = rows[0]?.alpha ?? 0.05;
   const level = Math.round((1 - alpha) * 100);
   return (
@@ -86,6 +95,12 @@ export function Scorecard({
         <input type="checkbox" checked={cuped} onChange={(e) => onCupedChange(e.target.checked)} /> CUPED
         (pre-period covariate adjustment)
       </label>
+      {noPre && (
+        <p className="meta" data-testid="cuped-na">
+          CUPED not applicable: this experiment has no pre-period data for its metrics, so every
+          estimate is the raw (unadjusted) one.
+        </p>
+      )}
       {(["primary", "secondary", "guardrail"] as const).map((role) => {
         const rs = treat.filter((r) => r.metric_role === role);
         if (rs.length === 0) return null;
@@ -116,7 +131,7 @@ export function Scorecard({
                   return (
                     <tr key={`${r.metric}/${r.variant}`} data-testid={`row-${r.metric}-${r.variant}`}>
                       <td>
-                        {r.metric}
+                        <span title={r.metric}>{metricLabel(r.metric)}</span>
                         {r.metric_kind === "ratio" && <span className="muted"> (ratio)</span>}
                       </td>
                       <td>{r.variant}</td>
@@ -135,7 +150,11 @@ export function Scorecard({
                       {role === "secondary" && <td className="num">{pval(r.p_value_bh)}</td>}
                       {cuped && (
                         <td className="num" data-testid="vr">
-                          {c.basis === "cuped" ? share(r.variance_reduction) : "n/a (ratio)"}
+                          {c.basis === "cuped"
+                            ? share(r.variance_reduction, vrDigits(r.variance_reduction))
+                            : r.metric_kind === "ratio"
+                              ? "n/a (ratio)"
+                              : "n/a (no pre-period)"}
                         </td>
                       )}
                       {role === "guardrail" && (

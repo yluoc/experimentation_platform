@@ -67,6 +67,22 @@ type Experiment struct {
 	StoppedAt *time.Time `json:"stopped_at"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
+	// Guardrail safety switches (migration 0004); set with SetGuardrailSettings.
+	AutoKillEnabled bool `json:"auto_kill_enabled"`
+	DryRun          bool `json:"dry_run"`
+	// Source is "native", or "imported" for a real dataset registered by
+	// `datasets register` (migration 0005): read-only.
+	Source string `json:"source"`
+}
+
+// SourceImported marks experiments whose data comes from an imported dataset.
+const SourceImported = "imported"
+
+func refuseImported(e Experiment) error {
+	if e.Source == SourceImported {
+		return conflict("experiment %q is an imported dataset and is read-only", e.Key)
+	}
+	return nil
 }
 
 // Holdout is a hash slice of units that gets the default for every
@@ -93,6 +109,8 @@ type AuditEntry struct {
 	Before        json.RawMessage `json:"before"`
 	After         json.RawMessage `json:"after"`
 	ConfigVersion *int64          `json:"config_version"`
+	// Reason is a structured reason, e.g. the guardrail that stopped an experiment.
+	Reason json.RawMessage `json:"reason,omitempty"`
 }
 
 // Published is the result of a mutation that published a new config version.

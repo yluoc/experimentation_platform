@@ -34,4 +34,15 @@ message MetricEvent {
   // e.g. "sessions", "revenue", "clicks", "impressions", "latency_ms".
   string metric_name = 5;
   double value = 6;
+  // Experiments the unit is in when the event happens, from the SDK's local
+  // evaluation (client.Track). Optional: untagged events are joined to
+  // exposures on unit_id by the guardrail job (docs/DESIGN.md §16).
+  repeated Assignment assignments = 7;
+}
+
+// Assignment tags a MetricEvent with one experiment the unit is in.
+message Assignment {
+  int64 experiment_id = 1;
+  string variant = 2;
+  int64 config_version = 3;
 }

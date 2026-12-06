@@ -34,3 +34,27 @@ notes.md
 
 # large generated output
 docs/results/validation/runs_*.csv.gz
+
+# raw datasets and replay/bench output belong under /data (ignored above);
+# these catch anything written elsewhere by mistake. Small CI fixtures in
+# datasets/fixtures/ and the raw results in docs/results/ stay tracked.
+*.parquet
+*.crc
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+/datasets/**/events.tsv
+
+# Spark / Dagster local state (when run outside the data dirs)
+spark-warehouse/
+metastore_db/
+derby.log
+.dagster/
+/tmp/
+/tmp*/
+
+
+# credentials
+.env

@@ -4,10 +4,14 @@ One row per (experiment, variant, metric, as_of_date). Control rows carry the
 control's own n and means; effect columns are null there.
 
 Which estimate drives decisions (``decision_basis``): for mean metrics the
-CUPED-adjusted comparison (it is unbiased and never wider in expectation;
-with no usable covariate θ = 0 and it equals the raw one), for ratio metrics
+CUPED-adjusted comparison (it is unbiased and never wider in expectation), for
+ratio metrics
 the raw delta-method comparison (CUPED for ratios is not implemented,
-DECISIONS.md D25). ``p_value_bh`` and ``guardrail_status`` use that basis.
+DECISIONS.md D25). When the covariate has no variance at all (no unit has
+pre-period data for the metric, e.g. a dataset without a pre-period), CUPED
+is not applicable: the ``cuped_*`` columns and ``variance_reduction`` stay
+null and the basis is the raw comparison (D62). ``p_value_bh`` and
+``guardrail_status`` use that basis.
 Raw columns are always reported. The always-valid p-value uses the raw
 estimate, so its τ and its looks do not depend on a θ re-fitted every day.
 """
@@ -20,7 +24,7 @@ from dataclasses import dataclass
 
 from analysis.metrics import METRICS
 from analysis.spec import ExperimentSpec
-from analysis.stats.compare import Comparison, compare
+from analysis.stats.compare import Comparison, compare, welch
 from analysis.stats.cuped import CovariateSums, compare_cuped, fit
 from analysis.stats.guardrail import guardrail_status
 from analysis.stats.moments import mean_var
@@ -141,7 +145,7 @@ def analyze(spec: ExperimentSpec, suffstats: list[dict], opts: Options = Options
         nopre = {v: (any_metric[v]["n_no_pre"] if v in any_metric else 0) for v in vkeys}
         srm = srm_test([n_of[v] for v in vkeys], weights)
         day_rows: list[dict] = []
-        for metric in METRICS.values():
+        for metric in (METRICS[name] for name in spec.metrics):
             per_v = by_metric.get(metric.name, {})
             if metric.name not in tau2:
                 t2 = tau2_from_pre_mean(_pre_scale(metric, by_metric), opts.mde_rel)
@@ -183,7 +187,9 @@ def _mean_rows(spec, metric, per_v, n_of, common, opts, looks) -> list[dict]:
         for v, r in per_v.items()
         if r["n"] >= 2
     }
-    fitted = fit(groups) if groups else None
+    # CUPED needs a covariate that varies (D62); without one it is not applicable.
+    has_cov = any(g.sxx - g.sx * g.sx / g.n > 0 for g in groups.values())
+    fitted = fit(groups) if groups and has_cov else None
     out = []
     for v in (x.key for x in spec.variants):
         r = per_v.get(v)
@@ -202,6 +208,13 @@ def _mean_rows(spec, metric, per_v, n_of, common, opts, looks) -> list[dict]:
             row["control_mean"] = _f(c["sum_y"] / c["n"])
             if fitted and ctrl in fitted.adjusted:
                 row["cuped_control_mean"] = _f(fitted.adjusted[ctrl].mean)
+        if v != ctrl and v in groups and ctrl in groups and fitted is None:
+            g = groups[ctrl]
+            cmp = welch(raw, mean_var(g.n, g.sy, g.syy), opts.alpha)
+            row.update(_effect_cols(cmp))
+            row["decision_basis"] = "raw"
+            looks[(v, metric.name)][0].append(cmp.diff)
+            looks[(v, metric.name)][1].append(cmp.se**2)
         if v != ctrl and v in groups and ctrl in groups and fitted is not None:
             g = groups[ctrl]
             raw_c = mean_var(g.n, g.sy, g.syy)

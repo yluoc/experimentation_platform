@@ -520,3 +520,44 @@ def test_generator_matches_closed_form_expectations(big):
                 z = resid.mean() / (resid.std(ddof=1) / np.sqrt(arm.sum()))
                 rel_bias = resid.mean() / expect[metric][arm].mean()
                 assert abs(z) < 5, (x.key, vkey, metric, z, rel_bias)
+
+
+def test_realtime_translates_flags_to_livesim():
+    from simulator.__main__ import realtime_command
+
+    cmd = realtime_command(
+        [
+            "--realtime",
+            "--experiments",
+            "a,b",
+            "--speed",
+            "10",
+            "--fault-start-after",
+            "15m",
+            "--treatment-error-rate",
+            "0.05",
+            "--drop-treatment-exposures",
+            "0.02",
+            "--control-degrade",
+            "0.08",
+        ]
+    )
+    assert cmd[0].endswith("livesim")
+    args = dict(zip(cmd[1::2], cmd[2::2], strict=True))
+    assert args == {
+        "-experiments": "a,b",
+        "-speed": "10.0",
+        "-fault-start-after": "15m",
+        "-treatment-error-rate": "0.05",
+        "-control-degrade": "0.08",
+        "-drop-treatment-exposures": "0.02",
+    }
+
+
+def test_realtime_requires_experiments():
+    import pytest
+
+    from simulator.__main__ import realtime_command
+
+    with pytest.raises(SystemExit):
+        realtime_command(["--realtime"])

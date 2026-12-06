@@ -49,6 +49,15 @@ type Snapshot struct {
 // Version returns the config version the snapshot was compiled from.
 func (s *Snapshot) Version() int64 { return s.version }
 
+// HasExperiment reports whether the experiment is running in this snapshot.
+func (s *Snapshot) HasExperiment(key string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.byKey[key]
+	return ok
+}
+
 type layer struct {
 	id       int64
 	key      string

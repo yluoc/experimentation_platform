@@ -14,6 +14,8 @@ PACKAGES = {
     "assign": "./sdk/go/cmd/assign",
     "emit": "./sink/cmd/emit",
     "pqcheck": "./sink/cmd/pqcheck",
+    "livesim": "./guardrails/cmd/livesim",
+    "replay": "./replay/cmd/replay",
 }
 
 

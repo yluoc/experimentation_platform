@@ -5,12 +5,12 @@ import { ExperimentList } from "./pages/ExperimentList";
 
 export type Route = { page: "list" } | { page: "detail"; id: number; tab: Tab } | { page: "admin" };
 
-/** Hash routes: #/ , #/experiments/:id[/scorecard|timeseries|health] , #/admin */
+/** Hash routes: #/ , #/experiments/:id[/scorecard|timeseries|health|live] , #/admin */
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "admin") return { page: "admin" };
   if (parts[0] === "experiments" && /^\d+$/.test(parts[1] ?? "")) {
-    const tab = (["scorecard", "timeseries", "health"] as const).find((t) => t === parts[2]) ?? "scorecard";
+    const tab = (["scorecard", "timeseries", "health", "live"] as const).find((t) => t === parts[2]) ?? "scorecard";
     return { page: "detail", id: Number(parts[1]), tab };
   }
   return { page: "list" };

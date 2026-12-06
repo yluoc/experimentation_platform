@@ -2,7 +2,7 @@
 
     make dagster            # UI on http://localhost:3000 (dagster dev -m orchestration.definitions)
 
-Configuration comes from the environment (defaults: the `make simulate` run):
+Configuration comes from the environment (defaults: a simulator run in data/runs/fast):
 
     ABP_DATA_ROOT          sink output                    data/runs/fast/data
     ABP_REGISTRY           experiments.json or postgres   data/runs/fast/experiments.json
@@ -12,6 +12,7 @@ Configuration comes from the environment (defaults: the `make simulate` run):
     ABP_PARTITIONS_START   first partition                earliest experiment start
     ABP_PARTITIONS_END     exclusive end ('' = today)     ''
     ABP_SETTLE_SECONDS     late-data sensor settle time   300
+    ABP_FRESHNESS_MAX_LAG_HOURS  freshness check limit    3 (the dataset demo: 360, D67)
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ def pipeline_from_env() -> Pipeline:
         database_url=os.environ.get("ABP_DATABASE_URL", ""),
         alert_webhook=os.environ.get("ABP_ALERT_WEBHOOK", "http://127.0.0.1:8765/"),
         settle_seconds=int(os.environ.get("ABP_SETTLE_SECONDS", "300")),
+        freshness_max_lag_hours=float(os.environ.get("ABP_FRESHNESS_MAX_LAG_HOURS", "3")),
     )
 
 

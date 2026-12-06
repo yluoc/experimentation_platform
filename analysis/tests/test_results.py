@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from analysis import spec as spec_mod
-from analysis.metrics import METRICS
+from analysis.metrics import DEFAULT_METRICS, METRICS
 from analysis.results import COLUMN_NAMES, analyze
 from analysis.stats.compare import welch
 from analysis.stats.moments import mean_var
@@ -59,7 +59,7 @@ def synth(rng, days=5, n0=400, effect=0.05):
                 "latency_ms": lat,
             }
             arrays[(as_of, v)] = (ys, pre)
-            for m in METRICS.values():
+            for m in (METRICS[k] for k in DEFAULT_METRICS):
                 y = ys[m.numerator]
                 r = {
                     "experiment_id": 7,
@@ -114,7 +114,7 @@ def pick(res, day, variant, metric):
 
 def test_shape_and_columns(synthetic):
     _, _, res = synthetic
-    assert len(res) == 5 * 2 * len(METRICS)
+    assert len(res) == 5 * 2 * len(DEFAULT_METRICS)
     assert all(list(r) == COLUMN_NAMES for r in res)
     assert all(not (isinstance(v, float) and math.isnan(v)) for r in res for v in r.values())
 

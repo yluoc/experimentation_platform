@@ -4,7 +4,8 @@
 simulator writes) or ``postgres``, in which case the registry is built from
 the config store: every experiment that has started (status ``running`` or
 ``stopped``), its variants with weight = split width / 10000, start and stop
-times, primary metric and guardrails (migration 0003). The document has the
+times, primary metric and guardrails (migration 0003) and the metric list
+(migration 0005; NULL = the default set). The document has the
 same shape either way and is validated by :mod:`analysis.spec`.
 """
 
@@ -31,6 +32,7 @@ FROM (
            {_TS.format(col="x.stopped_at")} AS stopped_at,
            x.primary_metric,
            x.guardrails,
+           x.metrics,
            (SELECT json_agg(json_build_object(
                        'key', v.key,
                        'weight', (upper(v.split) - lower(v.split)) / 10000.0,

@@ -1,5 +1,5 @@
 import type { Row } from "../api";
-import { pct } from "../format";
+import { metricLabel, pct } from "../format";
 import { cells, liftClass } from "./Scorecard";
 
 /**
@@ -24,7 +24,7 @@ export function CIChart({ rows, cuped }: { rows: Row[]; cuped: boolean }) {
 }
 
 const ROW_H = 26;
-const LABEL_W = 230;
+const LABEL_W = 320; // fits "Spend per customer ($) · womens_email" (metric display names)
 const PLOT_W = 420;
 
 function Panel({ title, rows, cuped }: { title: string; rows: Row[]; cuped: boolean }) {
@@ -46,7 +46,7 @@ function Panel({ title, rows, cuped }: { title: string; rows: Row[]; cuped: bool
           return (
             <g key={`${r.metric}/${r.variant}`} className={liftClass(r, c)}>
               <text x={LABEL_W - 8} y={y + 4} textAnchor="end" className="label">
-                {r.metric} · {r.variant}
+                {metricLabel(r.metric)} · {r.variant}
               </text>
               {ok && (
                 <>

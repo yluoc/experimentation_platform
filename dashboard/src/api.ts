@@ -47,6 +47,8 @@ export interface Summary {
   started_at: string | null;
   stopped_at: string | null;
   days_running: number;
+  /** "imported": a real dataset replayed into the platform (read-only). */
+  source: "native" | "imported";
   trust: Trust;
   freshness: Freshness;
   untrusted: boolean;
@@ -140,6 +142,48 @@ export interface HealthResponse {
   srm: { as_of: string; p_value: Num; flag: boolean }[];
 }
 
+export interface LiveWindow {
+  window_start: string;
+  variant: string;
+  new_units: number;
+  requests: number;
+  errors: number;
+  crashes: number;
+  error_rate: Num;
+  latency_p99_ms: Num;
+}
+
+export interface LiveCheck {
+  check: string;
+  status: "ok" | "insufficient_data" | "triggered" | "incident";
+  value: Num;
+  p_value: Num;
+  window_start: string;
+  updated_at: string;
+  detail: Record<string, unknown>;
+}
+
+export interface LiveEvent {
+  ts: string;
+  source: "guardrails" | "audit";
+  kind: string;
+  actor?: string;
+  check?: string;
+  config_version?: number;
+  detail?: Record<string, unknown> | null;
+}
+
+export interface LiveResponse {
+  experiment_id: number;
+  status: string;
+  auto_kill_enabled: boolean;
+  dry_run: boolean;
+  minutes: number;
+  windows: LiveWindow[];
+  checks: LiveCheck[];
+  timeline: LiveEvent[];
+}
+
 // ---- admin API (assignment service, via /api/admin) ----
 
 export interface Range {
@@ -178,6 +222,7 @@ export interface AdminExperiment extends ExperimentInput {
   status: "draft" | "running" | "stopped";
   started_at: string | null;
   stopped_at: string | null;
+  source?: "native" | "imported";
 }
 
 /** An HTTP error with the server's own message (e.g. a 409 from a ramp). */
@@ -190,10 +235,15 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<T> {
   const res = await fetch(path, {
     method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers:
+      body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -205,7 +255,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }
   if (!res.ok) {
     const msg =
-      data && typeof data === "object" && "error" in data ? String((data as { error: unknown }).error) : text;
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error: unknown }).error)
+        : text;
     throw new ApiError(res.status, msg || res.statusText);
   }
   return data as T;
@@ -214,20 +266,33 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const api = {
   experiments: () => call<Summary[]>("GET", "/api/experiments"),
   results: (id: number, asOf?: string) =>
-    call<ResultsResponse>("GET", `/api/experiments/${id}/results${asOf ? `?as_of=${asOf}` : ""}`),
+    call<ResultsResponse>(
+      "GET",
+      `/api/experiments/${id}/results${asOf ? `?as_of=${asOf}` : ""}`,
+    ),
   timeseries: (id: number, metric?: string) =>
     call<TimeseriesResponse>(
       "GET",
       `/api/experiments/${id}/timeseries${metric ? `?metric=${encodeURIComponent(metric)}` : ""}`,
     ),
-  health: (id: number) => call<HealthResponse>("GET", `/api/experiments/${id}/health`),
+  health: (id: number) =>
+    call<HealthResponse>("GET", `/api/experiments/${id}/health`),
+  live: (id: number, minutes = 60) =>
+    call<LiveResponse>("GET", `/api/experiments/${id}/live?minutes=${minutes}`),
 
   layers: () => call<Layer[]>("GET", "/api/admin/layers"),
-  createLayer: (key: string, description: string) => call<Layer>("POST", "/api/admin/layers", { key, description }),
-  adminExperiments: () => call<AdminExperiment[]>("GET", "/api/admin/experiments"),
-  createExperiment: (e: ExperimentInput) => call<AdminExperiment>("POST", "/api/admin/experiments", e),
-  start: (id: number) => call<AdminExperiment>("POST", `/api/admin/experiments/${id}/start`),
-  stop: (id: number) => call<AdminExperiment>("POST", `/api/admin/experiments/${id}/stop`),
+  createLayer: (key: string, description: string) =>
+    call<Layer>("POST", "/api/admin/layers", { key, description }),
+  adminExperiments: () =>
+    call<AdminExperiment[]>("GET", "/api/admin/experiments"),
+  createExperiment: (e: ExperimentInput) =>
+    call<AdminExperiment>("POST", "/api/admin/experiments", e),
+  start: (id: number) =>
+    call<AdminExperiment>("POST", `/api/admin/experiments/${id}/start`),
+  stop: (id: number) =>
+    call<AdminExperiment>("POST", `/api/admin/experiments/${id}/stop`),
   ramp: (id: number, allocation: Range[]) =>
-    call<AdminExperiment>("POST", `/api/admin/experiments/${id}/ramp`, { allocation }),
+    call<AdminExperiment>("POST", `/api/admin/experiments/${id}/ramp`, {
+      allocation,
+    }),
 };

@@ -247,8 +247,11 @@ type Summary struct {
 	StartedAt     *time.Time `json:"started_at"`
 	StoppedAt     *time.Time `json:"stopped_at"`
 	DaysRunning   int        `json:"days_running"`
-	Trust         Trust      `json:"trust"`
-	Freshness     Freshness  `json:"freshness"`
+	// Source is "native" or "imported" (a real dataset replayed into the
+	// platform, migration 0005): read-only in the admin UI.
+	Source    string    `json:"source"`
+	Trust     Trust     `json:"trust"`
+	Freshness Freshness `json:"freshness"`
 	// Untrusted is the banner condition: SRM / failed checks or stale data.
 	Untrusted bool `json:"untrusted"`
 	// Headline: the primary metric of each treatment variant at the latest date.

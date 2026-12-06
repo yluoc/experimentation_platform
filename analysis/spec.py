@@ -13,7 +13,9 @@ The analysis reads a JSON registry (``experiments.json``)::
 The simulator writes it next to its output; phase 5 will build the same
 document from Postgres (``experiments`` + ``variants``, weights = split width
 / 10000). ``stopped_at``, ``primary_metric``, ``guardrails`` and ``pre_days``
-are optional.
+are optional, and so is ``metrics``, the analysis metrics to compute
+(default ``analysis.metrics.DEFAULT_METRICS``; imported real datasets list
+their own, phase 11).
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from analysis.metrics import METRICS
+from analysis.metrics import DEFAULT_METRICS, METRICS
 
 DEFAULT_PRIMARY = "sessions"
 DEFAULT_GUARDRAILS = ("latency_per_session",)
@@ -52,6 +54,7 @@ class ExperimentSpec:
     primary_metric: str = DEFAULT_PRIMARY
     guardrails: tuple[str, ...] = DEFAULT_GUARDRAILS
     pre_days: int = DEFAULT_PRE_DAYS
+    metrics: tuple[str, ...] = DEFAULT_METRICS
 
     @property
     def control(self) -> str:
@@ -105,6 +108,7 @@ def from_dict(d: dict) -> ExperimentSpec:
             primary_metric=d.get("primary_metric") or DEFAULT_PRIMARY,
             guardrails=tuple(d.get("guardrails", DEFAULT_GUARDRAILS)),
             pre_days=int(d.get("pre_days", DEFAULT_PRE_DAYS)),
+            metrics=tuple(d.get("metrics") or DEFAULT_METRICS),
         )
     except (KeyError, TypeError, ValueError) as e:
         raise SpecError(f"bad experiment entry {d.get('key', '?')!r}: {e}") from e
@@ -119,9 +123,14 @@ def validate(s: ExperimentSpec) -> None:
         raise SpecError(f"{s.key}: at least two variants with unique keys")
     if any(v.weight <= 0 for v in s.variants):
         raise SpecError(f"{s.key}: variant weights must be positive")
-    for m in (s.primary_metric, *s.guardrails):
+    for m in (*s.metrics, s.primary_metric, *s.guardrails):
         if m not in METRICS:
             raise SpecError(f"{s.key}: unknown metric {m!r}; one of {sorted(METRICS)}")
+    if len(set(s.metrics)) != len(s.metrics):
+        raise SpecError(f"{s.key}: duplicate metrics")
+    for m in (s.primary_metric, *s.guardrails):
+        if m not in s.metrics:
+            raise SpecError(f"{s.key}: {m!r} is not among the experiment's metrics")
     if s.primary_metric in s.guardrails:
         raise SpecError(f"{s.key}: the primary metric cannot also be a guardrail")
     if s.stopped_at is not None and s.stopped_at <= s.started_at:

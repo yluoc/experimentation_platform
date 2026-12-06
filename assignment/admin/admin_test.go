@@ -149,3 +149,81 @@ func TestRoutes(t *testing.T) {
 	c, b = do("GET", "/experiments?status=running", nil)
 	expect(c, 200, "list running", b)
 }
+
+// TestGuardrailRoutes: settings, per-experiment guardrails, stop with a reason.
+func TestGuardrailRoutes(t *testing.T) {
+	srv := httptest.NewServer(Handler(store.New(testdb.New(t), 0), discard()))
+	defer srv.Close()
+	do := func(method, path, actor string, body any) (int, []byte) {
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, r)
+		if actor != "" {
+			req.Header.Set("X-Actor", actor)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	must := func(code, want int, what string, body []byte) {
+		t.Helper()
+		if code != want {
+			t.Fatalf("%s: status %d, want %d (%s)", what, code, want, body)
+		}
+	}
+	c, b := do("POST", "/layers", "", map[string]any{"key": "home"})
+	must(c, 201, "layer", b)
+	c, b = do("POST", "/experiments", "", map[string]any{
+		"key": "e", "layer_id": 1, "owner": "t",
+		"variants": []map[string]any{
+			{"key": "control", "is_control": true, "split": map[string]int{"start": 0, "end": 5000}},
+			{"key": "treatment", "split": map[string]int{"start": 5000, "end": 10000}}},
+		"allocation": []map[string]int{{"start": 0, "end": 10000}},
+	})
+	must(c, 201, "experiment", b)
+
+	c, b = do("PUT", "/experiments/1/guardrail-settings", "", map[string]any{"auto_kill_enabled": true, "dry_run": true})
+	must(c, 200, "settings", b)
+	var e struct {
+		AutoKillEnabled bool `json:"auto_kill_enabled"`
+		DryRun          bool `json:"dry_run"`
+	}
+	if json.Unmarshal(b, &e) != nil || !e.AutoKillEnabled || !e.DryRun {
+		t.Fatalf("settings response %s", b)
+	}
+	c, b = do("PUT", "/experiments/1/guardrail-settings", "", map[string]any{"auto_kill": true})
+	must(c, 400, "unknown settings field", b)
+
+	c, b = do("GET", "/experiments/1/guardrails", "", nil)
+	must(c, 200, "get guardrails", b)
+	var gs []store.Guardrail
+	if json.Unmarshal(b, &gs) != nil || len(gs) != 5 {
+		t.Fatalf("defaults: %s", b)
+	}
+	c, b = do("PUT", "/experiments/1/guardrails", "", []map[string]any{
+		{"name": "error_rate", "metric": "error", "type": "rate_increase", "threshold": 0.01, "action": "alert", "enabled": true}})
+	must(c, 200, "put guardrails", b)
+	c, b = do("PUT", "/experiments/1/guardrails", "", []map[string]any{{"name": "x"}})
+	must(c, 400, "incomplete guardrail", b)
+	c, b = do("GET", "/experiments/99/guardrails", "", nil)
+	must(c, 404, "missing experiment", b)
+
+	c, b = do("POST", "/experiments/1/start", "", nil)
+	must(c, 200, "start", b)
+	c, b = do("POST", "/experiments/1/stop", "guardrail-bot", map[string]any{"reason": map[string]any{"check": "error_rate"}})
+	must(c, 200, "stop with reason", b)
+	c, b = do("POST", "/experiments/1/stop", "guardrail-bot", nil)
+	must(c, 409, "second stop", b)
+	c, b = do("GET", "/audit?entity_type=experiment&entity_id=1", "", nil)
+	must(c, 200, "audit", b)
+	if !bytes.Contains(b, []byte(`"check":"error_rate"`)) || !bytes.Contains(b, []byte(`"guardrail-bot"`)) {
+		t.Fatalf("audit log lacks the stop reason: %s", b)
+	}
+}
