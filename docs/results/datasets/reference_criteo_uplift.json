@@ -1,0 +1,80 @@
+{
+ "dataset": "criteo_uplift",
+ "sample": null,
+ "units": 13979592,
+ "arms": {
+  "control": 2096937,
+  "treatment": 11882655
+ },
+ "intended": {
+  "control": 0.15,
+  "treatment": 0.85
+ },
+ "base_rates": {
+  "control": {
+   "visit": 0.03820095691954503,
+   "conversion": 0.0019375880152813366,
+   "exposure": 0.0
+  },
+  "treatment": {
+   "visit": 0.048543360048743316,
+   "conversion": 0.0030894610674129645,
+   "exposure": 0.036036727482199896
+  }
+ },
+ "srm_chi2": {
+  "chi2": 1.8177758481483255e-06,
+  "p_value": 0.9989242531220275,
+  "df": 1
+ },
+ "reference": [
+  {
+   "variant": "treatment",
+   "metric": "visit",
+   "n_t": 11882655,
+   "n_c": 2096937,
+   "mean_t": 0.048543360048743316,
+   "mean_c": 0.03820095691954503,
+   "diff": 0.010342403129198284,
+   "ci_low": 0.010055628043717079,
+   "ci_high": 0.010629178214679489,
+   "p_value": 0.0,
+   "rel": 0.27073675539019604,
+   "rel_ci_low": 0.2615329214618765,
+   "rel_ci_high": 0.27994058931851556,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "treatment",
+   "metric": "conversion",
+   "n_t": 11882655,
+   "n_c": 2096937,
+   "mean_t": 0.0030894610674129645,
+   "mean_c": 0.0019375880152813366,
+   "diff": 0.0011518730521316279,
+   "ci_low": 0.0010845057530508462,
+   "ci_high": 0.0012192403512124095,
+   "p_value": 3.506359160018711e-246,
+   "rel": 0.5944881177252619,
+   "rel_ci_low": 0.5428710309245733,
+   "rel_ci_high": 0.6461052045259504,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "treatment",
+   "metric": "conversion_per_visit",
+   "n_t": 11882655,
+   "n_c": 2096937,
+   "mean_t": 0.06364332968115058,
+   "mean_c": 0.05072092878097497,
+   "diff": 0.012922400900175608,
+   "ci_low": 0.011277458140241869,
+   "ci_high": 0.014567343660109347,
+   "p_value": 1.710274864049227e-53,
+   "rel": 0.2547745321458448,
+   "rel_ci_low": 0.2151844666832164,
+   "rel_ci_high": 0.29436459760847317,
+   "test": "delta method (per-unit), normal"
+  }
+ ]
+}

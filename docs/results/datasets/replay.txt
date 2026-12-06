@@ -1,0 +1,22 @@
+# produced by: make datasets-replay-bench
+# date: 2026-12-06T17:40:36Z  commit: 8e8a898-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Redpanda (single node) in Docker; Parquet on the local disk
+# input: data/datasets/criteo_uplift/events.tsv (14677295 lines, 1.6G)
+
+## 1. direct mode (adapter output -> Parquet, the sink's writer, no Kafka)
+$ bin/replay -mode parquet -in data/datasets/criteo_uplift/events.tsv -out data/runs/datasets/bench/direct
+{"mode":"parquet","input":"data/datasets/criteo_uplift/events.tsv","events":{"exposures.v1":13979592,"metrics.v1":697703},"resumed_from_line":0,"seconds":28.428534743,"events_per_second":516287.42503565055,"files":3083}
+
+## 2. Kafka mode (replay -> Redpanda -> sink -> Parquet), unpaced
+$ NAMES=criteo_uplift SKIP_ANALYSIS=1 deploy/datasets-kafka.sh
+{"mode":"kafka","input":"data/datasets/criteo_uplift/events.tsv","events":{"exposures.v1":13979592,"metrics.v1":697703},"resumed_from_line":0,"seconds":18.704126726,"events_per_second":784708.9155783771}
+time=2026-12-06T12:41:58.793-05:00 level=INFO msg="sink stopped" uptime=50.957s rows=14677295 files=3095 active_seconds=49.88696476 rows_per_second=294211
+sink summary (data/runs/datasets/bench/kafka/criteo_uplift/sink_stats.json):
+  {"rows": 14677295, "late_rows": 0, "files": 3095, "flushes": 90, "active_seconds": 49.88696476, "rows_per_second": 294211.02427479095}
+
+## 3. paced replay: hillstrom, 21.67 days of event time at -speedup 30000 (expect 62.4 s)
+# the 6-day gap between the pre-period history events and day 0 is ~17 s of wall-clock silence
+$ NAMES=hillstrom SKIP_ANALYSIS=1 SINK_IDLE=120s REPLAY_FLAGS='-speedup 30000' deploy/datasets-kafka.sh
+{"mode":"kafka","input":"data/datasets/hillstrom/events.tsv","events":{"exposures.v1":64000,"metrics.v1":74550},"resumed_from_line":0,"seconds":62.415162076,"events_per_second":2219.8131894826165}
+time=2026-12-06T12:45:03.943-05:00 level=INFO msg="sink stopped" uptime=3m2.609s rows=138550 files=2207 active_seconds=78.271899874 rows_per_second=1770

@@ -1,0 +1,20 @@
+# Written by `make datasets` after the first download; checked on every later run.
+# sha256/bytes/rows are of the CSV in data/raw/<key>/ (data/ is not committed).
+cookie_cats:
+  bytes: 2707297
+  file: cookie_cats.csv
+  rows: 90189
+  sha256: 5ab54d761fbddcd50de7b88e4eaf7837cba4569474f50c043a4d17ee342c46bd
+  slug: mursideyarkin/mobile-games-ab-testing-cookie-cats
+criteo_uplift:
+  bytes: 3248115221
+  file: criteo-uplift-v2.1.csv
+  rows: 13979592
+  sha256: e4d7c710ca1f38e523309d0f8a0745d1b53e7392d51f20d1088b6cfeaef222ef
+  slug: arashnic/uplift-modeling
+hillstrom:
+  bytes: 3964977
+  file: Kevin_Hillstrom_MineThatData_E-MailAnalytics_DataMiningChallenge_2008.03.20.csv
+  rows: 64000
+  sha256: 0e5893329d8b93cefecc571777672028290ab69865718020c78c7284f291aece
+  slug: bofulee/kevin-hillstrom-minethatdata-e-mailanalytics

@@ -1,0 +1,167 @@
+{
+ "dataset": "hillstrom",
+ "sample": null,
+ "units": 64000,
+ "arms": {
+  "mens_email": 21307,
+  "no_email": 21306,
+  "womens_email": 21387
+ },
+ "intended": {
+  "no_email": 0.3334,
+  "mens_email": 0.3333,
+  "womens_email": 0.3333
+ },
+ "base_rates": {
+  "mens_email": {
+   "visit": 0.18275684047496127,
+   "conversion": 0.01253109306800582,
+   "spend": 1.4226165110057727
+  },
+  "no_email": {
+   "visit": 0.10616727682343002,
+   "conversion": 0.005726086548390125,
+   "spend": 0.6527893551112363
+  },
+  "womens_email": {
+   "visit": 0.151400383410483,
+   "conversion": 0.008837144059475383,
+   "spend": 1.0772015710478329
+  }
+ },
+ "srm_chi2": {
+  "chi2": 0.22021923248113007,
+  "p_value": 0.8957359427082967,
+  "df": 2
+ },
+ "reference": [
+  {
+   "variant": "mens_email",
+   "metric": "spend",
+   "n_t": 21307,
+   "n_c": 21306,
+   "mean_t": 1.422616511005773,
+   "mean_c": 0.6527893551112361,
+   "diff": 0.7698271558945368,
+   "ci_low": 0.4851397325684076,
+   "ci_high": 1.0545145792206658,
+   "p_value": 1.163814968225482e-07,
+   "rel": 1.1792887703620063,
+   "rel_ci_low": 0.5443057195987829,
+   "rel_ci_high": 1.8142718211252298,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "mens_email",
+   "metric": "visit",
+   "n_t": 21307,
+   "n_c": 21306,
+   "mean_t": 0.18275684047496127,
+   "mean_c": 0.10616727682343002,
+   "diff": 0.07658956365153125,
+   "ci_low": 0.06995314760976148,
+   "ci_high": 0.083225979693301,
+   "p_value": 1.3644511962742905e-112,
+   "rel": 0.721404616781399,
+   "rel_ci_low": 0.6384142814095792,
+   "rel_ci_high": 0.8043949521532188,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "mens_email",
+   "metric": "conversion",
+   "n_t": 21307,
+   "n_c": 21306,
+   "mean_t": 0.01253109306800582,
+   "mean_c": 0.005726086548390125,
+   "diff": 0.006805006519615695,
+   "ci_low": 0.005000070747732389,
+   "ci_high": 0.008609942291499001,
+   "p_value": 1.50181578515438e-13,
+   "rel": 1.188421876286328,
+   "rel_ci_low": 0.7215314183591643,
+   "rel_ci_high": 1.6553123342134914,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "mens_email",
+   "metric": "conversion_per_visit",
+   "n_t": 21307,
+   "n_c": 21306,
+   "mean_t": 0.06856702619414484,
+   "mean_c": 0.053934571175950484,
+   "diff": 0.014632455018194358,
+   "ci_low": 0.002398667514165601,
+   "ci_high": 0.026866242522223117,
+   "p_value": 0.01906526818664776,
+   "rel": 0.2713001086160298,
+   "rel_ci_low": 0.007089455566373359,
+   "rel_ci_high": 0.5355107616656862,
+   "test": "delta method (per-unit), normal"
+  },
+  {
+   "variant": "womens_email",
+   "metric": "spend",
+   "n_t": 21387,
+   "n_c": 21306,
+   "mean_t": 1.0772015710478329,
+   "mean_c": 0.6527893551112361,
+   "diff": 0.4244122159365967,
+   "ci_low": 0.1689567898837787,
+   "ci_high": 0.6798676419894147,
+   "p_value": 0.0011293971023632495,
+   "rel": 0.6501518638646862,
+   "rel_ci_low": 0.14912759730109282,
+   "rel_ci_high": 1.1511761304282795,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "womens_email",
+   "metric": "visit",
+   "n_t": 21387,
+   "n_c": 21306,
+   "mean_t": 0.151400383410483,
+   "mean_c": 0.10616727682343002,
+   "diff": 0.045233106587052985,
+   "ci_low": 0.03889349376208028,
+   "ci_high": 0.05157271941202569,
+   "p_value": 2.4324477023127946e-44,
+   "rel": 0.42605507026691014,
+   "rel_ci_low": 0.35439913307235626,
+   "rel_ci_high": 0.497711007461464,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "womens_email",
+   "metric": "conversion",
+   "n_t": 21387,
+   "n_c": 21306,
+   "mean_t": 0.008837144059475383,
+   "mean_c": 0.005726086548390125,
+   "diff": 0.003111057511085258,
+   "ci_low": 0.0014985923661468032,
+   "ci_high": 0.004723522656023713,
+   "p_value": 0.00015602839508556404,
+   "rel": 0.5433130436982172,
+   "rel_ci_low": 0.19323248394619852,
+   "rel_ci_high": 0.8933936034502359,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "womens_email",
+   "metric": "conversion_per_visit",
+   "n_t": 21387,
+   "n_c": 21306,
+   "mean_t": 0.05836936380481779,
+   "mean_c": 0.053934571175950484,
+   "diff": 0.004434792628867305,
+   "ci_low": -0.007888655991882883,
+   "ci_high": 0.016758241249617493,
+   "p_value": 0.4806081355408459,
+   "rel": 0.08222541743031031,
+   "rel_ci_low": -0.1571647384269468,
+   "rel_ci_high": 0.3216155732875674,
+   "test": "delta method (per-unit), normal"
+  }
+ ]
+}

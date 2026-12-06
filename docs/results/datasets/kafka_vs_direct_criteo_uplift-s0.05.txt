@@ -1,0 +1,2 @@
+# data/runs/datasets/kafka/criteo_uplift-s0.05/results vs data/runs/datasets/direct/criteo_uplift-s0.05/results (as of 2026-11-16): MATCH
+90 rows x 40 columns; 705/705 float values bit-identical; largest relative float difference 0.00e+00

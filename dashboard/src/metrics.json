@@ -1,0 +1,72 @@
+{
+  "active_d1": {
+    "display": "Day-1 retention",
+    "kind": "mean",
+    "type": "proportion"
+  },
+  "active_d7": {
+    "display": "Day-7 retention",
+    "kind": "mean",
+    "type": "proportion"
+  },
+  "clicks": {
+    "display": "Clicks per user",
+    "kind": "mean",
+    "type": "count"
+  },
+  "conversion": {
+    "display": "Converted",
+    "kind": "mean",
+    "type": "proportion"
+  },
+  "conversion_per_visit": {
+    "display": "Conversions per visit",
+    "kind": "ratio",
+    "type": "ratio"
+  },
+  "ctr": {
+    "display": "Click-through rate",
+    "kind": "ratio",
+    "type": "ratio"
+  },
+  "gamerounds": {
+    "display": "Game rounds (14 days)",
+    "kind": "mean",
+    "type": "heavy_tailed"
+  },
+  "impressions": {
+    "display": "Impressions per user",
+    "kind": "mean",
+    "type": "count"
+  },
+  "latency_ms": {
+    "display": "Latency (ms)",
+    "kind": "mean",
+    "type": "count"
+  },
+  "latency_per_session": {
+    "display": "Latency per session",
+    "kind": "ratio",
+    "type": "ratio"
+  },
+  "revenue": {
+    "display": "Revenue per user",
+    "kind": "mean",
+    "type": "heavy_tailed"
+  },
+  "sessions": {
+    "display": "Sessions per user",
+    "kind": "mean",
+    "type": "count"
+  },
+  "spend": {
+    "display": "Spend per customer ($)",
+    "kind": "mean",
+    "type": "heavy_tailed"
+  },
+  "visit": {
+    "display": "Visited",
+    "kind": "mean",
+    "type": "proportion"
+  }
+}

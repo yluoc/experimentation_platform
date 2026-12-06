@@ -1,0 +1,80 @@
+{
+ "dataset": "criteo_uplift",
+ "sample": 0.05,
+ "units": 698231,
+ "arms": {
+  "control": 105008,
+  "treatment": 593223
+ },
+ "intended": {
+  "control": 0.15,
+  "treatment": 0.85
+ },
+ "base_rates": {
+  "control": {
+   "visit": 0.0392541520646046,
+   "conversion": 0.001942709126923663,
+   "exposure": 0.0
+  },
+  "treatment": {
+   "visit": 0.04857195354866551,
+   "conversion": 0.0031573286942684284,
+   "exposure": 0.03639946529382711
+  }
+ },
+ "srm_chi2": {
+  "chi2": 0.839322460309439,
+  "p_value": 0.3595906194135561,
+  "df": 1
+ },
+ "reference": [
+  {
+   "variant": "treatment",
+   "metric": "visit",
+   "n_t": 593223,
+   "n_c": 105008,
+   "mean_t": 0.04857195354866551,
+   "mean_c": 0.0392541520646046,
+   "diff": 0.00931780148406091,
+   "ci_low": 0.00802206207699153,
+   "ci_high": 0.01061354089113029,
+   "p_value": 4.384056342997855e-45,
+   "rel": 0.23737110583170007,
+   "rel_ci_low": 0.19780984690269204,
+   "rel_ci_high": 0.2769323647607081,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "treatment",
+   "metric": "conversion",
+   "n_t": 593223,
+   "n_c": 105008,
+   "mean_t": 0.0031573286942684284,
+   "mean_c": 0.001942709126923663,
+   "diff": 0.0012146195673447655,
+   "ci_low": 0.0009124373122383953,
+   "ci_high": 0.0015168018224511358,
+   "p_value": 3.342801753511074e-15,
+   "rel": 0.625219468273231,
+   "rel_ci_low": 0.39060863479281477,
+   "rel_ci_high": 0.8598303017536473,
+   "test": "Welch t (scipy.stats.ttest_ind, equal_var=False)"
+  },
+  {
+   "variant": "treatment",
+   "metric": "conversion_per_visit",
+   "n_t": 593223,
+   "n_c": 105008,
+   "mean_t": 0.06500312348164088,
+   "mean_c": 0.049490538573508006,
+   "diff": 0.01551258490813287,
+   "ci_low": 0.008305443287249619,
+   "ci_high": 0.02271972652901612,
+   "p_value": 2.4581485199192897e-05,
+   "rel": 0.31344546564374354,
+   "rel_ci_low": 0.12855003384718028,
+   "rel_ci_high": 0.4983408974403068,
+   "test": "delta method (per-unit), normal"
+  }
+ ]
+}
