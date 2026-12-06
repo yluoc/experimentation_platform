@@ -60,7 +60,7 @@ End-to-end check (make validate-kafka): analysis and comparison 25 s, after the 
 
 Thousands of runs cannot go through Kafka and Spark, so each simulated experiment takes the **fast path** (D29):
 
-1. `simulator.model` generates users, the Poisson session process, and per-session impressions, clicks, purchases and latency, together with the exact true effects. This is the same code as `make simulate`.
+1. `simulator.model` generates users, the Poisson session process, and per-session impressions, clicks, purchases and latency, together with the exact true effects. This is the same code the `simulator` CLI runs.
 2. `validation/fastpath.py` computes the sufficient statistics: a numpy twin of the Spark job (`analysis/jobs/suffstats.py`).
 3. The production `analysis.results.analyze` turns them into Welch/CUPED/delta-method results, the SRM test and the always-valid p-values.
 

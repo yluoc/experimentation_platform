@@ -1,8 +1,8 @@
 """Register a simulated run's experiments in Postgres, so the results API and
 dashboard can show them (owner, status, dates, variant splits).
 
-    uv run python -m simulator.register --run data/runs/dashboard \
-        --config simulator/configs/dashboard.toml --db postgres://...
+    uv run python -m simulator.register --run data/runs/<run> \
+        --config <the run's config.toml> --db postgres://...
 
 The simulator plays the assignment service: its snapshot.json is the config
 the SDK evaluated, with experiment ids 100, 101, ... that the exposure events

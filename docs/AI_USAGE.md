@@ -114,3 +114,42 @@ All phase 7 files were written by Claude Code: the Dockerfiles, the compose `app
 | Workflows | YAML parsed and every `make` target they call run locally (`lint test`, `proto-check`, `vectors-check`, `chart-check`, `proto-breaking` against an older commit, `test-integration`, `validate-nightly`, `k3d-up` with prebuilt images). **Not verified:** the workflows themselves have not run on GitHub yet (nothing was pushed). |
 | README numbers | Every number in the results table was copied from a file in `docs/results/` and linked to it; the resume bullets use only numbers from that table. |
 | Mistakes caught by running | `to_char(..., 'FM9.9EEEE')` is invalid in Postgres. k3d image import needs the tag (`abplatform/x` alone is not found). Redpanda's `--set=` flag is passed straight to the broker and crashes it, so auto-create is now turned off with `rpk cluster config set` in the setup Job. An unquoted `B=-X brokers=...` in the setup script ran as an env assignment followed by a command. `rpk cluster health` needs the admin API address, not the Kafka one. Trivy found a fixable HIGH in `golang.org/x/net`, bumped to v0.62.0. A heredoc containing `docker compose rm -sf` was blocked by a safety check and written with the editor instead. |
+
+## Phase 10 (extension A): real-time guardrails and auto-kill
+
+All phase 10 code was written by Claude Code: the proto field, `client.Track` and the metric logger, migration 0004 and the store/admin changes, the `guardrails/` module (engine, detect, hist, actions, job, the `guardrails`, `livesim` and `gbench` commands), `analysis/stats/sequential.py`, the golden-vector generator, the results API `/live` endpoint, the dashboard "Live health" tab, the scripts and the docs. The statistics follow published methods (mSPRT; Lindon & Malek's Dirichlet-multinomial test), and were checked numerically, not taken on trust.
+
+| Artifact | How it was verified |
+|---|---|
+| Detection rules (Python reference) | `analysis/tests/test_sequential.py`: the proportion difference and z against statsmodels, the Dirichlet-multinomial marginal likelihood against `scipy.stats.dirichlet_multinomial`, seeded A/A runs for the always-valid false-alarm rate (rate and SRM), detection of a 5% exposure loss, the persistence and absolute-max rules, the incident rule. |
+| Go port (`guardrails/detect`) | Golden vectors from the Python (300 rate cases, 300 SRM cases, 20 multi-look sequences; `make vectors`), matched to 1e-9 relative. |
+| Engine semantics | Unit tests for windows and the watermark, late events, unit counting and conflicts, the untagged join (pending, TTL, caps), A/A quiet, an injected error fault, latency persistence, SRM, the incident guard, checkpoint round trip. |
+| Exactly-once restart | `TestRestartDoesNotDoubleCount` crashes the job at random points over a fake log and compares the final state with a clean pass; `TestNoCheckpointWouldDoubleCount` shows the double count without it. Run repeatedly under `-race` during development. |
+| Safety rails | One test per rail in `guardrails/actions` (idempotence across repeated triggers and restart, failed-stop retry, circuit breaker on distinct experiments, cooldown, incident suppression, dry run, auto-kill off, only-stop pinned at compile time), plus `TestPGClaimKillIsIdempotent` against Postgres. |
+| Postgres code | Integration tests on a fresh migrated database: defaults and per-experiment overrides, settings, stop reason in the audit log (store and admin routes), the job's load/checkpoint/upserts/claims, the `/live` endpoint. |
+| The loop end to end | `make guardrail-demo` and `make guardrail-bench`: real SDK, Kafka, assignment service and guardrail job; the experiment is stopped by `guardrail-bot` with a reason, the SDK drops it and later requests go to control. The numbers in the README come from `docs/results/guardrails/`. |
+| Mistakes caught by testing | The restart test found a real bug: records fetched while shutting down were dropped before the final checkpoint (now processed first). The SRM test at a 2% loss could not detect it at that sample size (now 5%, and the concentration was raised from 100 to 1000). A NaN in a checkpoint round-trip comparison. The ttk "back to baseline" stage measured 1-second buckets (~1.4 s floor), so the first request after the SDK dropped the experiment became the stage end. `pct` panicked at q = 0. The `TestStopperHasOnlyStop` compile check passed even if the interface grew; reversed. `gbench statesize` showed the full-state checkpoint grows to 131 MB at 2M units (documented, D53). The first `make guardrail-bench` attempt reused a job name, restored an old checkpoint and replayed a backlog into the timing; it was thrown away and the bench now uses a fresh job name per run. |
+
+## Phase 11 (extension B): real datasets
+
+All phase 11 code was written by Claude Code:
+- the `datasets/` package (download with manifest, frames, adapters, reference, profile, register, check, compare, summary, realchecks, fixtures);
+- the `replay/` module and the `sink/eventline` refactor;
+- migration 0005 and the read-only guard in the store;
+- the per-experiment metric lists in analysis;
+- the dashboard's imported badge, metric labels and "CUPED not applicable" note;
+- the demo wiring, the scripts and the docs.
+
+The Kaggle token was used only through the environment (loaded from the gitignored `.env`) and was never printed or written to a file.
+
+| Artifact | How it was verified |
+|---|---|
+| Schemas | Each downloaded file's header and row count checked against the brief's expectations before the adapters were written (`datasets/download.py` checks the header on every run, SHA-256 in `manifest.yaml`). |
+| Criteo intended split | The first draft used 84.6% treatment. Checking the source (ailab.criteo.com) showed .846 is the v1 ratio and v2.1's is .85; corrected (D60). |
+| Adapters | `datasets/tests/test_adapters.py` on the fixtures: byte-identical output for the same seed and different output for another; unique, time-ordered event ids; one exposure per row with the dataset's arm; per-unit event sums equal to the dataset's columns; Hillstrom's pre-period placement; Cookie Cats' day-1/day-7/14-day timeline; the registry's split. |
+| Pipeline vs raw data | An independent pandas/scipy reference (`datasets/reference.py`, scipy's `ttest_ind`) on the raw CSV, compared field by field with the Spark job's output on all three full datasets (187/187 within tolerance) and on the fixtures in `make test` (`test_pipeline.py`). |
+| Kafka vs direct | `python -m datasets compare`, every column of every row: bit-identical on four runs. |
+| Replay | Go unit tests under `-race`: resume after a crash with no gap, refusing another input's checkpoint, pacing with a fake clock. |
+| Real-data checks | Clopper–Pearson against `scipy.stats.binomtest`, the Welch helper against `ttest_ind`, and a smoke run of the placebo and semi-synthetic code on the fixture (`test_realchecks.py`). |
+| Imported experiments | Store test: update, ramp, start, stop and delete all refused with 409 and nothing changed. Register tests against Postgres: idempotent, refuses to overwrite a native experiment, and the Postgres registry carries the metric lists. Dashboard tests for the "CUPED not applicable" note and the labels. |
+| Mistakes caught by testing | `realchecks` was not wired into the CLI, and its JSON writer failed on numpy integers. Full Criteo ran out of the Spark driver's 4 GB heap (now configurable; 8 GB used). The demo image was missing `xxhash`. Both Dockerfiles lacked the go.mod files of `guardrails/` (since phase 10) and `replay/`, which `go.work` lists. A shell variable `NAME` collided with WSL's hostname variable. A paced replay's 17 s event-time gap tripped the sink's 15 s idle exit and lost the data after it (`SINK_IDLE` now configurable). A simulator assertion required the raw metric list to equal the simulator's five (now a prefix check). |

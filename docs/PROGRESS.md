@@ -467,14 +467,14 @@ make dashboard-e2e             # Playwright: smoke test + screenshots -> docs/sc
 - **Images** (`deploy/docker/`, D46):
   - `go.Dockerfile` has targets `assignment`, `sink` and `resultsapi`. The results API image includes the dashboard, built in a Node stage. They run on distroless/static as uid 65532 and are 27–40 MB.
   - `pipeline.Dockerfile` holds the simulator, PySpark analysis, Dagster and migrations: Python 3.12 + JRE 17, uid 65532, 1.96 GB.
-- **`make demo`** (`deploy/demo.sh`, `deploy/demo-pipeline.sh`, compose profile `app`, `simulator/configs/demo.toml`; D45, D47). The host needs only Docker, make, bash and curl. Each run:
+- **`make demo`** (`deploy/demo.sh`, `deploy/demo-pipeline.sh`, compose profile `app`, `simulator/configs/demo.toml`; D45, D47). *Since D68 `make demo` runs only the real datasets; this describes the phase 7 simulated demo, which was removed.* The host needs only Docker, make, bash and curl. Each run:
   1. builds the images and starts the stack;
   2. resets the `abp_demo` database, the topics and the sink volume;
   3. simulates 90k users × 14 days for three experiments (a real effect, an A/A test, an SRM fault) into Kafka;
   4. waits for the sink's committed lag to reach 0, then checks the Parquet against the ground truth with `pqcheck`;
   5. registers the experiments, runs the Dagster job and prints the primary-metric results and URLs.
 - **Kubernetes** (`deploy/helm/abplatform`, `deploy/k3d-up.sh`; D48):
-  - One chart: assignment, sink, results API + Traefik Ingress, Dagster webserver and daemon, Postgres and Redpanda StatefulSets, a setup Job (topics, migrations) and an optional seed Job.
+  - One chart: assignment, sink, results API + Traefik Ingress, Dagster webserver and daemon, Postgres and Redpanda StatefulSets, a setup Job (topics, migrations) and an optional seed Job (removed in D68).
   - Every pod has probes, requests and limits, runs as non-root (read-only root filesystem for the app pods) and carries Prometheus annotations where it serves metrics.
   - `make k3d-up` creates the cluster, imports the images, installs the chart, waits for the seed Job and checks the dashboard through the ingress.
 - **`/metrics`** on the assignment service and the results API (D50).
@@ -514,15 +514,171 @@ make chart-check
 ### Known issues / left
 - **CI has not run on GitHub.** The workflows were checked by running each `make` target they call locally; the Actions themselves (GHCR push, trivy-action, the k3d job on a runner) run on the first push to main.
 - The Dagster UI shows only the last day's partition as materialized after `make demo` (the job recomputes every daily snapshot, D27/D45). `make pipeline-demo` shows the per-day backfill.
-- The k3d seed waits for the sink by polling pqcheck, so a real data mismatch looks like a 15-minute timeout (D47).
+- The k3d seed waits for the sink by polling pqcheck, so a real data mismatch looks like a 15-minute timeout (D47). *The seed Job was removed in D68.*
 - The jar CVEs in the PySpark wheel (D51).
 - Single node only: one ReadWriteOnce volume shared by the sink, Dagster and the seed Job (D48).
 - Go module paths are still `abplatform/...` (D10). External `go get` of the SDK needs the mechanical rename.
 - The phase 6 screenshots come from `make dashboard-data` (four experiments), not from the `make demo` data set.
+
+## Phase 10 (extension A): real-time guardrails and auto-kill (done)
+
+### What's done
+- **Events:** `MetricEvent.assignments` (field 7; `buf breaking` passes). SDK `client.Track(ctx, unit, metric, value)` tags events from local evaluation without logging an exposure (`sdk/go/track`: bounded queue, drop counter, Prometheus counters; `kafkasink.NewMetrics`).
+- **Config:** migration 0004. It adds `guardrails` (defaults: `error_rate`, `crash_rate`, `latency_p99`, `error_rate_max`, `srm`, with per-experiment overrides by name), `auto_kill_enabled` (default false) and `dry_run`, `audit_log.reason`, and the job's tables: `guardrail_status`, `guardrail_windows`, `guardrail_actions`, `guardrail_checkpoints`. Admin routes: `PUT /experiments/{id}/guardrail-settings`, `GET/PUT /experiments/{id}/guardrails`, and `POST /experiments/{id}/stop` with a `{"reason": …}` body.
+- **Streaming job** (`guardrails/`, Go, D52):
+  - Event-time 1-minute windows, a 2-minute watermark and cumulative state.
+  - A bounded untagged-event join (24 h TTL, 2M units, 100k pending).
+  - Exactly-once restart: state and offsets checkpointed in one Postgres row (D53).
+  - Writes `guardrail_status` and `guardrail_windows`; serves Prometheus metrics on :9103.
+- **Detection:** `analysis/stats/sequential.py` is the reference (mSPRT rate test, Dirichlet-multinomial SRM, p99 persistence, absolute max, incident guard). The Go port in `guardrails/detect` is checked against golden vectors (D54, D55).
+- **Actions** (`guardrails/actions`, D56):
+  - Webhook alerts with a dashboard link.
+  - Auto-kill through the admin stop API as `guardrail-bot`, with a reason.
+  - Rails: idempotent claim, circuit breaker, cooldowns, only-stop, `dry_run`, auto-kill off by default.
+- **Simulator live mode:** `bin/livesim` (real SDK, virtual clock, fault flags), also run as `python -m simulator --realtime …`.
+- **Dashboard:** "Live health" tab with the last 60 minutes of per-variant error rate, p99 and exposure split, check badges, and a kill timeline from `guardrail_actions` + `audit_log` (`GET /api/experiments/{id}/live`).
+- **Make targets:** `run-guardrails`, `guardrail-demo`, `guardrail-bench`.
+
+### Measured (`make guardrail-bench` → `docs/results/guardrails/`)
+- **Time to kill** (20 trials, 1,000 req/s, treatment errors 1% → 5%): fault → first request served control **p50 3,981 ms, p95 6,031 ms**.
+  - Stages (p50/p95): detection 3,965/6,011 ms; stop API 14/15 ms; publish → SDK 11/12 ms; SDK → first control request 6/9 ms. The first 1-second bucket back at baseline came at 5,230/7,260 ms.
+  - 20/20 killed; 0 requests went to treatment after the SDK dropped the experiment ([ttk.txt](results/guardrails/ttk.txt)).
+- **False kills** (1,000 A/A experiments × 24 h, looks every minute): sequential **1/1000 = 0.001 per experiment-day [0.000, 0.006]**; SRM alerts 0.002 [0.000, 0.007]. Naive tests on the same traffic:
+  - cumulative z-test 0.318 [0.284, 0.355];
+  - with the +0.2 pp threshold 0.103;
+  - per-minute window z-test 1.000;
+  - χ² SRM 0.544 ([offline.txt](results/guardrails/offline.txt)).
+- **Power** (3,000 req/min/arm): median time to detect is 21 min at +0.5 pp, 9 min at +1 pp, 4 min at +2 pp; 200/200 detected at each.
+- **Incident guard** (control error rate 8% on 3 experiments): 0 kills, 3 `kill_suppressed`, 1 incident alert; the webhook received exactly 1 `platform_incident` ([incident.txt](results/guardrails/incident.txt)).
+- **Join state:** ~170 B heap and ~66 B checkpoint per tracked unit; 2M units = 131 MB checkpoint, 1.5 s to serialize ([state_size.txt](results/guardrails/state_size.txt)).
+- `make guardrail-demo`: the experiment was stopped 6 s (wall) after its fault, at 10× event time.
+
+### Tests (all pass)
+- Go `guardrails/...` under `-race`:
+  - engine semantics (windows, lateness, join, TTL, faults, incident, checkpoint);
+  - golden vectors;
+  - one test per safety rail;
+  - `TestRestartDoesNotDoubleCount` / `TestNoCheckpointWouldDoubleCount`;
+  - Postgres integration (load with overrides, checkpoints, idempotent upserts, one-kill index).
+- Store and admin integration tests for settings, overrides and stop reasons; the results API `/live` endpoint.
+- Python `test_sequential.py`: statsmodels/scipy references and seeded A/A runs.
+- Dashboard `LiveHealth.test.tsx` and the route; the simulator `--realtime` flag mapping.
+
+### How to run
+```bash
+make up migrate topics
+make guardrail-demo       # live: fault → kill → recovery; dashboard http://localhost:8091/#/experiments/<id>/live
+make guardrail-bench      # ~20 min -> docs/results/guardrails/
+make run-guardrails       # the job on its own (:9103/metrics)
+uv run python -m simulator --realtime --experiments <key> --speed 10 --fault-start-after 15m --treatment-error-rate 0.05
+```
+
+### Known issues / left
+- The whole engine state is checkpointed every 5 s; at the 2M-unit cap that is 131 MB (D53). The next step would be an incremental checkpoint.
+- Results that depend on cross-partition arrival order (an event near the watermark, a conflicting unit's first variant) can differ between a run and its replay (D53). Counts are never doubled.
+- One job instance; the circuit-breaker state is in memory, so a restart closes it (D56).
+- Time-to-kill stages come from three processes on one host clock (D58).
+- The bench's time-to-kill job raises the circuit breaker out of reach (`-circuit-n 1000`), because 20 kills in ~13 minutes would otherwise open it after the fourth (D58).
+
+## Phase 11 (extension B): real datasets (done)
+
+### What's done
+- **Acquisition** (`datasets/`, `make datasets`):
+  - kagglehub download into `data/raw/<key>/`; the token comes only from the environment (`.env` loaded by the Makefile).
+  - The header is checked against the expected schema, and SHA-256 and row counts are recorded in `datasets/manifest.yaml` and checked on later runs.
+  - Without credentials, or when a download fails, it prints manual download steps and continues with the datasets that are present.
+  - `--sample 0.05` keeps a deterministic xxHash64 sample of Criteo users.
+  - Licenses and citations are in `datasets/README.md`.
+- **Profiling:** `docs/datasets/<key>.md` (schema, nulls, arms, SRM, base rates, the pandas/scipy reference table) and `docs/results/datasets/reference_*.json`.
+- **Adapters** (`datasets/adapters/`): the existing Exposure/Metric events, no schema fork.
+  - Assignment comes from the dataset.
+  - Timestamps are seeded and synthetic, with each rule documented. Hillstrom's `history` becomes a pre-period `spend` event, so CUPED has a real covariate.
+  - Event ids are deterministic (D60).
+  - The metric catalogue gains 6 raw and 7 analysis metrics with display names and types; experiments can list their metrics (migration 0005, D63).
+- **Imported experiments:**
+  - `python -m datasets register` writes ids 900–902 with `source = 'imported'`, status stopped and the intended split. Criteo uses 85/15, from the source; a first draft used v1's .846.
+  - The store and admin API refuse every change (409).
+  - The dashboard shows an "imported" badge and catalogue display names, and on Cookie Cats and Criteo it says "CUPED not applicable" (D62).
+- **Replay** (`replay/`, Go, D61):
+  - Kafka mode: event-time order, key `unit_id`, `-rate`/`-speedup`, checkpoint and resume, at least once.
+  - Direct mode: the sink's Parquet layout, through the shared `sink/eventline` writer.
+- **Checks:** `datasets check` (pipeline vs reference), `compare` (Kafka vs direct), `summary`, `realchecks` (placebo A/A, semi-synthetic lift, delta vs bootstrap; D65).
+- **Demo:** `make demo` runs only on the datasets (Criteo at 5%). The `DEMO_SOURCE=sim` path and the Kubernetes seed Job were removed afterwards; `make k3d-up` deploys the chart without demo data (D68). The simulator remains the source for `make validate` and the guardrail benches (D59).
+- **CI fixtures:** `datasets/fixtures/`, 1,000 rows each. Hillstrom is a real sample (Apache-2.0); Cookie Cats and Criteo are synthetic (D64).
+- **Make targets:** `datasets`, `datasets-check`, `datasets-kafka`, `datasets-replay-bench`, `datasets-realchecks`, `datasets-fixtures`.
+
+### Measured ([DATASET_RESULTS.md](DATASET_RESULTS.md), raw files in `docs/results/datasets/`)
+- **Schemas:** all three match the expected ones.
+  - Hillstrom: 64,000 × 12.
+  - Cookie Cats: 90,189 × 5.
+  - Criteo: v2.1, 13,979,592 × 16.
+- **Pipeline vs pandas reference:** 187/187 fields within tolerance: hillstrom 88/88, cookie_cats 33/33, Criteo 5% 33/33, full Criteo 33/33. The largest relative difference is 7.8e-15 for estimates and CIs, and 1.7e-13 for p-values.
+- **Kafka vs direct:** bit-identical, 4,449/4,449 floats over four runs, including full Criteo.
+- **SRM p** (against the intended split): Hillstrom 0.896, Cookie Cats **0.0086** (above the platform's 0.001 threshold, so not flagged), Criteo 0.999 (full) / 0.36 (5%).
+- **Hillstrom CUPED on spend:** variance reduction **0.043% / 0.036%** (mens/womens). The covariate `history` correlates 0.022 with two-week spend.
+- **Placebo A/A false-positive rates** (1,000 control splits, α = 0.05):
+  - Hillstrom spend 0.035 [0.024, 0.048]; CUPED 0.036; visit 0.053; conversion 0.045; conversion_per_visit 0.046.
+  - Cookie Cats active_d7 0.068 [0.053, 0.085]; active_d1 0.042; gamerounds **0.004 [0.001, 0.010]** (one 49,854-round outlier).
+  - Criteo 5%: 0.047 / 0.051 / 0.053.
+- **Semi-synthetic +5% on Hillstrom spend:** CI coverage 0.936 [0.919, 0.950] raw, 0.935 with CUPED. The mean estimate is +9.6% (ratio-of-means bias); the median is +6.4%.
+- **Delta vs bootstrap** (conversion_per_visit): CI width ratio 1.002–1.026.
+- **Replay throughput** (full Criteo, 14.68M events):
+  - direct mode 516k events/s;
+  - Kafka producer 785k events/s;
+  - sink 294k rows/s;
+  - paced replay: 21.67 days at 30,000× in 62.4 s (62.4 s expected).
+- **`make demo`** on the real datasets: 231 s with the images built ([demo.txt](results/datasets/demo.txt)).
+
+### Tests (all pass)
+- `datasets/tests/`:
+  - download and manual fallback;
+  - adapter determinism and faithfulness on the fixtures;
+  - fixtures → replay → Spark → equal to the pandas reference (all three datasets);
+  - compare;
+  - realchecks helpers against scipy;
+  - register against Postgres (idempotent, refuses to overwrite native experiments, Postgres registry carries the metric lists).
+- `analysis/tests/test_metrics_catalog.py`: the dashboard's labels are current.
+- Go:
+  - `replay` (resume after a crash, refusing another input's checkpoint, pacing);
+  - `assignment/store` `TestImportedExperimentIsReadOnly`;
+  - `sink/cmd/emit` on the moved eventline package.
+- Dashboard: "CUPED not applicable" note, display names, variance-reduction digits.
+- Playwright screenshots 09–11.
+
+### How to run
+```bash
+make datasets                 # download (KAGGLE_API_TOKEN in .env), verify, adapt, profile
+make datasets-check           # direct replay -> Spark vs reference -> docs/results/datasets/check_*.txt
+NAMES=criteo_uplift ANALYSIS_FLAGS="--shuffle-partitions 64" ABP_SPARK_DRIVER_MEMORY=8g make datasets-check
+make up && make datasets-kafka          # Kafka mode must equal direct mode (wipes local topics)
+make datasets-replay-bench    # full Criteo throughput -> docs/results/datasets/replay.txt
+make datasets-realchecks      # placebo, semi-synthetic, bootstrap -> realchecks.json
+uv run python -m datasets summary
+make demo                     # the real datasets (make datasets first)
+```
+
+### Known issues / left
+- **Always-valid p:** "–" on Cookie Cats and Criteo. The mSPRT prior scale τ comes from the pre-period mean, and they have none. On Hillstrom spend, τ comes from *past-year* spend, about 370 times the two-week control mean; the p-value is still valid but has little power.
+- **Freshness relaxed for the dataset demo:** `ABP_FRESHNESS_MAX_LAG_HOURS=360`, because enrollment ends on day 7 and outcomes run to day 21. The general fix is an enrollment end date in the registry (D67).
+- **Full Criteo needs more Spark memory:** `ABP_SPARK_DRIVER_MEMORY=8g` and 64 shuffle partitions; Spark took 214 s. The demo and CI use the 5% sample.
+- **Placebo tests run the stats library on unit sums**, not Spark 1,000 times. The pipeline's equality with the reference is shown separately (D65).
+- **The synthetic calendar is illustrative:** daily time series and intermediate snapshots of imported experiments don't reflect the real tests' timing (D60).
+- **Paced replays and the sink's idle exit:** a paced replay must run with a sink idle exit longer than the longest event-time gap divided by the speedup (`SINK_IDLE`).
+- **`make datasets` needs uv and Kaggle credentials**, so a clean clone without them falls back to the manual download steps; `make demo` stops until the raw files are there (D68).
+
+## After phase 11: demo and simulator cleanup (D68, D69)
+
+The phase sections above describe the project as it was at the end of each phase. Since then:
+- **`make demo` runs only the real datasets** (D68). `DEMO_SOURCE=sim`, `simulator/configs/demo.toml` and the Kubernetes seed Job are gone; `make k3d-up` deploys the chart without demo data.
+- **Removed simulator tooling** (D69): `make simulate`, `simulate-e2e`, `analyze`, `analyze-report`, `delta-bootstrap`, `pipeline-demo`, `dashboard-data`, `dashboard-truth`; `analysis/report.py`, `analysis/checks/`, `deploy/{summarize_run.py,pipeline-demo.sh,dashboard-data.sh,dashboard-truth.sh,dashboard_truth.py}`, `simulator/configs/`, screenshots 01–06, and about 1.1 GB of generated runs under `data/`. `make bench-pipeline` now runs only `pipebench`.
+- **Kept:** the simulator and `make validate` / `validate-nightly`, `make guardrail-bench` / `guardrail-demo`, every test that uses generated data, and the phase 2–6 results files as records.
+- **`make dashboard-e2e`** runs on the `make demo` database (`E2E_DATABASE_URL`, default `abp_demo`).
 
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
 - Rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10).
 - The Playwright smoke test could run in CI against `make demo`'s stack.
 - An outcome-dependent SRM example (`drop_mode = "light_users"` on one experiment) would show a biased "win" behind the banner; per-experiment `drop_mode` is not supported yet (only the rate).
-
+- Model an enrollment end date per experiment, so the freshness check can expect no new exposures after it (replaces the dataset demo's `ABP_FRESHNESS_MAX_LAG_HOURS`, D67).
+- Derive the mSPRT prior scale τ from something other than the pre-period mean when there is none (e.g. the first look's control mean), so imported experiments get always-valid p-values.
+- The simulator screenshots 01–07 predate the wider CI-chart label column; `make dashboard-e2e` regenerates them.

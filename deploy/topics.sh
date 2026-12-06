@@ -3,7 +3,7 @@
 # partitions (keyed by unit_id), and the sink's dead-letter topic.
 #
 #   deploy/topics.sh           create missing topics
-#   deploy/topics.sh --reset   delete and recreate them (used by make simulate-e2e)
+#   deploy/topics.sh --reset   delete and recreate them (used by deploy/simulate-e2e.sh)
 #
 # retention.ms=-1: the simulator replays weeks of history with record
 # timestamps in the past; with time-based retention Redpanda could delete

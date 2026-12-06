@@ -7,6 +7,7 @@ error, not a statistical miss), and the large injected effect detected.
 
 import datetime as dt
 import json
+import math
 import os
 import subprocess
 import uuid
@@ -14,7 +15,6 @@ import uuid
 import pytest
 
 from analysis import __main__ as cli
-from analysis.report import compare_rows
 from simulator import __main__ as sim_cli
 
 CONFIG = """
@@ -44,6 +44,62 @@ variants = [{key = "control", weight = 0.4, control = true},
 [experiments.effects.a]
 clicks = 0.05
 """
+
+
+# Ground-truth comparison (was analysis/report.py, whose CLI was removed in D69).
+GT_METRICS = {  # analysis metric -> ground-truth key
+    "sessions": "sessions",
+    "impressions": "impressions",
+    "clicks": "clicks",
+    "revenue": "revenue",
+    "latency_ms": "latency_ms",
+    "ctr": "ctr",
+    "latency_per_session": "latency_per_session",
+}
+
+
+def compare_rows(results: list[dict], gt: dict) -> list[dict]:
+    out = []
+    by_id = {e["experiment_id"]: e for e in gt["experiments"]}
+    for exp_id in sorted({r["experiment_id"] for r in results}):
+        rs = [r for r in results if r["experiment_id"] == exp_id]
+        last = max(r["as_of_date"] for r in rs)
+        truth = by_id[exp_id]["true_effects"]
+        for r in sorted(rs, key=lambda r: (r["variant"], r["metric"])):
+            if r["as_of_date"] != last or r["is_control"] or r["variant"] not in truth:
+                continue
+            t = truth[r["variant"]][GT_METRICS[r["metric"]]]
+            row = {
+                "experiment": r["experiment_key"],
+                "variant": r["variant"],
+                "metric": r["metric"],
+                "as_of": str(last),
+                "n_t": r["n"],
+                "n_c": r["control_n"],
+                "true_rel": t["relative"],
+                "rel": r["rel_effect"],
+                "rel_lo": r["rel_ci_low"],
+                "rel_hi": r["rel_ci_high"],
+                "cuped_rel": r["cuped_rel_effect"],
+                "cuped_lo": r["cuped_rel_ci_low"],
+                "cuped_hi": r["cuped_rel_ci_high"],
+                "vr": r["variance_reduction"],
+                "srm_p": r["srm_p_value"],
+                "n_multi": r["n_multi_variant"],
+            }
+            for pre, lo, hi, est in (
+                ("", "rel_lo", "rel_hi", "rel"),
+                ("cuped_", "cuped_lo", "cuped_hi", "cuped_rel"),
+            ):
+                if row[est] is None:
+                    row[pre + "covers"] = None
+                    row[pre + "z"] = None
+                    continue
+                se = (row[hi] - row[lo]) / (2 * 1.959963984540054)
+                row[pre + "covers"] = row[lo] <= t["relative"] <= row[hi]
+                row[pre + "z"] = (row[est] - t["relative"]) / se if se > 0 else math.nan
+            out.append(row)
+    return out
 
 
 @pytest.fixture(scope="module")

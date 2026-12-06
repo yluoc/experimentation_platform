@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end pipeline run (make simulate-e2e):
+# End-to-end pipeline run for `make validate-kafka` (validation §6):
 #   simulator --(Protobuf via Kafka)--> Redpanda --> sink --> hourly Parquet
 # then checks the Parquet tree against the simulator's ground truth.
 #
@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CONFIG=${CONFIG:-simulator/configs/e2e.toml}
+CONFIG=${CONFIG:?set CONFIG to a simulator config, e.g. validation/configs/e2e.toml}
 RUN=${RUN:-data/runs/e2e}
 DATA=${DATA:-data/e2e}
 GROUP=${GROUP:-abp-sink-e2e}

@@ -1,6 +1,6 @@
 # abplatform design
 
-Status: updated in phase 2 (event pipeline and simulator built to this spec; §7, §8, §10 and the new §12 changed). Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
+Status: updated in phase 11 (new §17, real datasets). Phase 10 added §16 (real-time guardrails) and changed the §1 non-goals. Phase 2 changed §7, §8, §10 and added §12. Later phases may change this document; every deviation also gets an entry in [DECISIONS.md](DECISIONS.md).
 
 ## 1. Goals and non-goals
 
@@ -18,7 +18,7 @@ Status: updated in phase 2 (event pipeline and simulator built to this spec; §7
 
 - Multi-tenant auth, RBAC, SSO. The admin API trusts its caller and records an `actor` string.
 - SDKs in languages other than Go. The bucketing spec and golden vectors (`testdata/`) make another SDK possible, but none is built.
-- Real-time (sub-minute) analysis. Results are daily, plus intra-day reruns at most hourly.
+- Real-time *decision* analysis. Whether an experiment won is decided daily, plus intra-day reruns at most hourly. The real-time path (§16, phase 10) decides only whether an experiment is *safe to keep running*.
 - Bayesian analysis, multi-armed bandits, interference/network effects, and CUPED for ratio metrics.
 - High availability of the local stack (single Postgres, single Redpanda node).
 
@@ -345,7 +345,7 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
     - *Time series:* cumulative lift with its CI band per day, and naive vs always-valid p-values on a log scale against α, with a sentence on what daily peeking would have concluded.
     - *Health:* new units per variant per day, observed vs expected split at the newest date, and new units / day share / SRM p per day.
   - **Admin:** experiments from the admin API with start / stop / ramp; create-experiment form (layer, owner, metrics, guardrails, variants with weights, allocation, targeting JSON); create layer. Errors show the service's status and message (409 for unsafe ramps).
-- **Data for the demo:** `make dashboard-data` simulates `simulator/configs/dashboard.toml` (the phase 5 run plus `search_ranking`, whose treatment loses 5% of its exposure events), registers the experiments (D41) and runs the Dagster job for the last day, which loads every daily snapshot into `results` and sets trust.
+- **Data for the demo:** `make demo` registers the three real datasets as imported experiments and runs the Dagster job for the last day, which loads every daily snapshot into `results` and sets trust. (Until D69, `make dashboard-data` loaded a simulated set with an SRM-faulted experiment.)
 
 
 ## 15. Deployment and CI (phase 7)
@@ -354,12 +354,124 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
 make demo (docker compose)                 make k3d-up (Helm chart deploy/helm/abplatform)
   postgres, redpanda      (infra)            StatefulSets: postgres, redpanda
   assignment, sink, resultsapi, dagster      Deployments: assignment, sink, resultsapi (+Ingress),
-  pipeline (one-shot: simulate, analyze)                  dagster-webserver, dagster-daemon
-                                             Jobs: setup (topics, migrations), seed (optional)
+  pipeline (one-shot: datasets, analyze)                  dagster-webserver, dagster-daemon
+                                             Jobs: setup (topics, migrations); no demo data (D68)
 ```
 
 - **Images** (`deploy/docker/`): the Go services on distroless/static as uid 65532, with the results API carrying the built dashboard; one Python `pipeline` image for the simulator, Spark analysis, Dagster and migrations (D46).
-- **Data path in both:** simulator → Kafka → sink → Parquet volume → Dagster job (Spark + stats) → Postgres → results API → dashboard. The steps are the same script, `deploy/demo-pipeline.sh` (D45, D47).
+- **Data path:** SDKs or a replay (`make demo`: the real datasets, `deploy/demo-pipeline.sh`) → Kafka → sink → Parquet volume → Dagster job (Spark + stats) → Postgres → results API → dashboard (D45, D47). The Kubernetes chart runs the same services but loads no demo data (D68).
 - **Start-up order** without hooks: init containers wait for the newest migration or for the topics (D48).
 - **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50).
 - **CI** (`.github/workflows/`): `ci.yml` on every push/PR, `images.yml` on main (build, Trivy, push, k3d smoke test), `nightly.yml` (A/A calibration gate) (D49, D51).
+
+
+## 16. Real-time guardrails and auto-kill (phase 10)
+
+### Fast path vs slow path
+
+| | Slow path (§9, §13) | Fast path (this section) |
+|---|---|---|
+| Question | Did the treatment **win**? | Is the experiment **safe to keep running**? |
+| Input | Parquet, all metrics, every unit, whole days | Kafka, four guardrail metrics (`request`, `error`, `latency_ms`, `crash`) and exposures |
+| Cadence | daily (intra-day reruns at most hourly) | event-time 1-minute windows, evaluated every second |
+| Statistics | Welch / delta / CUPED, fixed horizon plus mSPRT as a peeking guard | always-valid tests only (mSPRT, Dirichlet-multinomial SRM) and fixed rules |
+| Output | `results` → scorecard | `guardrail_status`, `guardrail_windows`, alerts, and `POST /experiments/{id}/stop` |
+| Can change an experiment | never (people decide) | only **stop** it, only when the owner turned `auto_kill_enabled` on |
+| Wrong answer costs | a bad ship decision | a killed healthy experiment (restart it) or minutes of harm |
+
+The fast path never reports an effect size for decision making, and the slow path never stops anything. A killed experiment's data still flows through the slow path, so its scorecard shows what happened before the kill.
+
+### Data flow
+
+```
+app ── SDK client.Track(ctx, unit, "error", 1) ──► metrics.v1 (MetricEvent + assignments[])
+    └─ SDK GetVariant ─────────────────────────────► exposures.v1
+                                                         │
+                 guardrails job (Go, franz-go, one process, guardrails/cmd/guardrails)
+                   engine: event-time windows + cumulative counts + unit join
+                   detect: rules (ported from analysis/stats/sequential.py, golden vectors)
+                   actions: rails → webhook alert | admin API stop (actor guardrail-bot)
+                         │                                   │
+       Postgres: guardrail_status / _windows / _actions /    assignment svc publishes a new
+                 _checkpoints                                config version → SDK serves control
+                         │
+       results API GET /api/experiments/{id}/live → dashboard "Live health" tab (polls every 5 s)
+```
+
+### Events
+
+- `MetricEvent.assignments` (field 7, `repeated Assignment{experiment_id, variant, config_version}`) carries the variants the unit is in. `client.Track` fills it from **local evaluation without logging an exposure** (`eval.EvaluateInto`), so tracking never inflates exposure counts (D57).
+- Untagged events (older clients, other services) are joined to exposures on `unit_id` (below).
+- `request` and `error`/`crash` are counts; `latency_ms` is one observation per event.
+
+### Engine semantics (`guardrails/engine`)
+
+- **Time:** event time. Window size 1 minute; the watermark is the newest event time seen minus **2 minutes**. A window closes when the watermark passes its end. Events for a closed window are *late* and dropped (counted in `abp_guardrails_events_total{kind="metrics_late"}`).
+- **State per running experiment and variant:** cumulative-since-start counts (new units, requests, errors, crashes, latency histogram) and the last 90 minutes of per-window counts. Only experiments in `running` state are tracked; events before `started_at` are ignored; state of an experiment that stops is dropped.
+- **Units:** a unit counts once per experiment, at its first exposure. A later exposure of the same unit in another variant counts as a *conflict*: the unit stays in its first variant and the conflict is counted. Batch excludes such units (§9); a streaming job cannot exclude a unit retroactively from windows already written, and for a safety signal the first variant is the right owner of the unit's errors (D57).
+- **Untagged join (stream–stream, bounded):**
+  - `Units`: unit → [(experiment, variant, first exposure time)], TTL **24 h** after the unit's last event, cap **2,000,000** units. Beyond the cap new units still count for SRM but are not joinable (`units_not_tracked`).
+  - `Pending`: untagged events whose unit has no exposure yet, cap **100,000** events. They are applied when an exposure arrives (if the event is not older than the exposure) and dropped when their window closes.
+  - Measured size: **~170 B of heap and ~66 B of checkpoint per tracked unit** with two experiments per unit; 2M units = 337 MB heap, 131 MB checkpoint, 1.5 s to serialize ([results/guardrails/state_size.txt](results/guardrails/state_size.txt)). Fine for the local stack; the full-state checkpoint is the first thing to change at larger scale (D53).
+- **Latency histogram** (`guardrails/hist`): fixed log buckets, ratio 1.04 (±2% relative error), 400 buckets from 0.1 ms; mergeable and serializable, so windows and cumulative state add exactly.
+
+### Checks (defaults in migration 0004; per-experiment overrides by name)
+
+| Check | Type | Rule | Default |
+|---|---|---|---|
+| `error_rate` | `rate_increase` | mSPRT on p_t − p_c (cumulative), always-valid p < α **and** p_t − p_c > threshold, both arms ≥ min_sample requests | α 0.01, +0.2 pp, 1,000 req, auto_kill |
+| `crash_rate` | `rate_increase` | same | α 0.01, +0.1 pp, 1,000 req, auto_kill |
+| `latency_p99` | `percentile_ratio` | p99_t / p99_c > threshold in each of the last N closed windows, each with ≥ min_sample requests per arm | 1.5×, 3 windows, 200 req, auto_kill |
+| `error_rate_max` | `absolute_max` | errors/requests of the treatment over the last N closed windows > threshold | 5%, 5 windows, 500 req, auto_kill |
+| `srm` | `srm` | Dirichlet-multinomial anytime-valid test (Lindon & Malek 2022) on cumulative new units vs the configured split | α 0.001, 100 units, **alert** |
+
+- The pure functions live in `analysis/stats/sequential.py` (reference, tested against statsmodels/scipy and seeded A/A runs) and are ported to Go in `guardrails/detect`, which is tested against golden vectors generated from the Python (`testdata/guardrail_vectors.json`, `make vectors`).
+- mSPRT details (D54): normal mixture with τ = 5 × threshold (0.01 if the threshold is 0), pooled variance, the always-valid p is the running minimum of 1/LR over looks. A look is taken at every evaluation once min_sample is met; skipping looks keeps validity.
+- **Platform-incident guard** (D55): control is *degraded* when its error rate over the last 5 closed windows is > 2× **and** > +1 pp above its own previous 30 windows (≥ 500 requests), **or** above half the experiment's `error_rate_max` threshold. A degraded control turns every triggered check except SRM into status `incident`: alert, never kill.
+
+### Actions and safety rails (`guardrails/actions`, D56)
+
+- `alert` → webhook (phase 5 stub) with experiment, check, numbers and a dashboard link; `auto_kill` → `POST /experiments/{id}/stop` with `X-Actor: guardrail-bot` and `{"reason": {check, value, p_value, ...}}`, which lands in `audit_log.reason`.
+- **Idempotent:** a partial unique index allows one `kill` row per experiment. The row is claimed (`pending`) before the stop call and finished as `done` or `failed`; a failed stop is retried on the next trigger; a 409 because someone already stopped it counts as done.
+- **Circuit breaker:** more than 3 distinct experiments asking to be killed within 10 minutes opens the breaker: further kills become `kill_suppressed` and one `circuit_open` alert ("possible platform incident, human needed") is sent.
+- **Cooldown:** repeated alerts of one (experiment, check) at most every 15 minutes; after a kill nothing more is done for that experiment; platform-incident alerts at most every 30 minutes.
+- **Only stop:** the `Stopper` interface has one method; the bot cannot delete, ramp or edit.
+- `auto_kill_enabled = false` (the default) → alert only; `dry_run = true` → a `would_kill` row and an alert, no stop.
+
+### Exactly-once restart (D53)
+
+The job reads partitions directly (no consumer group). Every 5 s it writes the engine's whole state (gob) **and** the Kafka offsets that state covers in one Postgres statement (`guardrail_checkpoints`). On start it restores both and resumes from those offsets, so every event is counted exactly once in the state. Outputs are upserts and actions are idempotent, so the replay after a crash only rewrites rows. `TestRestartDoesNotDoubleCount` kills the job at random points and compares the final state with a clean run; `TestNoCheckpointWouldDoubleCount` shows the failure the design prevents.
+
+### Observability
+
+`:9103/metrics` (`abp_guardrails_*`): events by outcome (processed, late, unknown experiment, joined, pending full), join-state units and pending events, the event-time watermark, checkpoint size and duration, decode errors, per-check status and always-valid p, actions by kind, and whether the circuit breaker is open. `/healthz` checks Postgres.
+
+## 17. Real datasets (phase 11)
+
+Three public A/B tests run through the platform as **imported experiments**. They are the default data of `make demo`. The simulator stays the source for validation and the guardrail benches (D59).
+
+```
+data/raw/<key>/*.csv          make datasets: kagglehub download, SHA-256 vs datasets/manifest.yaml
+  │  datasets/frames.py       one row per unit: unit_id, variant (the dataset's own arm), outcomes
+  ├─ datasets/reference.py    pandas/scipy reference analysis on the raw rows (docs/datasets/<key>.md)
+  ▼  datasets/adapters/       seeded synthetic timestamps, deterministic event ids (D60)
+data/datasets/<name>/events.tsv   emit line format, event-time order; + units.csv.gz, registry.json
+  │  bin/replay -mode kafka   → exposures.v1 / metrics.v1 (key unit_id, paced, checkpointed) → sink
+  │  bin/replay -mode parquet → the sink's Parquet layout directly (D61)
+  ▼
+analysis (Spark + stats) → results; python -m datasets check (vs reference) / compare (Kafka vs direct)
+```
+
+| | Hillstrom (id 900) | Cookie Cats (901) | Criteo uplift v2.1 (902) |
+|---|---|---|---|
+| Units | 64,000 customers | 90,189 players | 13,979,592 users (5% sample: 698,231) |
+| Arms (intended split) | no_email (control), mens_email, womens_email (1/3 each) | gate_30 (control), gate_40 (50/50) | control, treatment (15/85) |
+| Metrics (primary first) | spend, visit, conversion, conversion_per_visit | active_d7, active_d1, gamerounds | visit, conversion, conversion_per_visit |
+| Synthetic calendar | send day 0 (first 6 h); outcomes within 14 days | installs over 7 days; d1, d7, rounds over 14 days | entry over 7 days; outcomes within 7 days of entry |
+| Pre-period | `history` as spend at day −7 → CUPED covariate | none → CUPED not applicable (D62) | none |
+
+- **Assignment** is the dataset's (D60). The registered split is the *intended* allocation, and SRM is tested against it. Imported experiments are `stopped`, `source = 'imported'`, and read-only in the admin API and UI.
+- **Metric lists** are per experiment (`experiments.metrics`, migration 0005); old experiments keep the default seven (D63).
+- **Intent to treat** on Criteo: `treatment` is eligibility for ads; `exposure` (an ad was shown) stays a unit attribute and is not analysed.
+- **Checks** (`docs/DATASET_RESULTS.md`): pipeline = reference on every dataset and metric (`make datasets-check`). Kafka mode = direct mode (`make datasets-kafka`). Placebo A/A false-positive rates, semi-synthetic lift recovery and delta vs bootstrap (`make datasets-realchecks`, D65). Replay and sink throughput (`make datasets-replay-bench`).
+- **CI** uses ~1,000-row fixtures in `datasets/fixtures/`: Hillstrom a real sample, the others synthetic (D64).

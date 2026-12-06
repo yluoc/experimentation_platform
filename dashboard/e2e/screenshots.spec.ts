@@ -1,48 +1,28 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
-// Screenshots for the README (docs/screenshots/), from the `make dashboard-data` run.
+// Screenshots for the README (docs/screenshots/). `make dashboard-e2e` runs them on
+// the `make demo` database; 08 needs a guardrail-killed experiment in the same database.
 const OUT = "../docs/screenshots";
 
-test("experiment list", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByTestId("experiment-list")).toBeVisible();
-  await expect(page.getByText("SRM", { exact: true })).toBeVisible();
-  await page.screenshot({ path: `${OUT}/01-experiment-list.png`, fullPage: true });
-});
-
-test("scorecard with CI chart (matches ground truth)", async ({ page }) => {
-  await page.goto("/#/experiments/102");
-  await expect(page.getByTestId("row-sessions-large")).toBeVisible();
-  await page.screenshot({ path: `${OUT}/02-scorecard-home_feed.png`, fullPage: true });
-});
-
-test("SRM banner", async ({ page }) => {
-  await page.goto("/#/experiments/103");
-  await expect(page.getByRole("alert")).toContainText("Results are untrusted");
-  await expect(page.getByRole("alert")).toContainText("Sample ratio mismatch");
-  await page.screenshot({ path: `${OUT}/03-srm-banner-search_ranking.png`, fullPage: true });
-});
-
-test("CUPED off", async ({ page }) => {
-  await page.goto("/#/experiments/100");
-  await expect(page.getByTestId("row-revenue-treatment")).toBeVisible();
-  await page.getByRole("checkbox", { name: /CUPED/ }).uncheck();
-  await expect(page.getByTestId("vr")).toHaveCount(0);
-  await page.screenshot({ path: `${OUT}/04-scorecard-cuped-off-checkout_button.png`, fullPage: true });
-});
-
-test("time series", async ({ page }) => {
-  await page.goto("/#/experiments/102/timeseries");
-  await expect(page.getByTestId("peeking")).toContainText("always-valid");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: `${OUT}/05-timeseries-home_feed.png`, fullPage: true });
-});
-
-test("health", async ({ page }) => {
-  await page.goto("/#/experiments/103/health");
-  await expect(page.getByTestId("split")).toBeVisible();
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: `${OUT}/06-health-search_ranking.png`, fullPage: true });
+// Real datasets (phase 11): the imported experiments `make demo` registers.
+// First, so the list is taken before the ramp test adds `ramp_demo`.
+test("real datasets: imported experiments", async ({ page, request }) => {
+  const exps = (await (await request.get("/api/experiments")).json()) as { id: number; key: string; source: string }[];
+  const byKey = new Map(exps.filter((e) => e.source === "imported").map((e) => [e.key, e.id]));
+  test.skip(byKey.size === 0, "no imported experiments; run `make demo` (real datasets) first");
+  await page.goto("/#/");
+  await expect(page.getByText("imported").first()).toBeVisible();
+  await page.screenshot({ path: `${OUT}/09-datasets-list.png`, fullPage: true });
+  if (byKey.has("hillstrom")) {
+    await page.goto(`/#/experiments/${byKey.get("hillstrom")}/scorecard`);
+    await expect(page.getByText("Spend per customer ($)").first()).toBeVisible();
+    await page.screenshot({ path: `${OUT}/10-hillstrom-scorecard.png`, fullPage: true });
+  }
+  if (byKey.has("cookie_cats")) {
+    await page.goto(`/#/experiments/${byKey.get("cookie_cats")}/scorecard`);
+    await expect(page.getByTestId("cuped-na")).toContainText("CUPED not applicable");
+    await page.screenshot({ path: `${OUT}/11-cookie-cats-cuped-na.png`, fullPage: true });
+  }
 });
 
 // A running experiment in its own layer, created through the admin API once
@@ -90,4 +70,23 @@ test("admin: unsafe ramp is blocked with the API's message", async ({ page, requ
   await expect(alert).toContainText("409");
   await expect(alert).toContainText("unsafe change to a running experiment");
   await page.screenshot({ path: `${OUT}/07-admin-unsafe-ramp.png`, fullPage: true });
+});
+
+// Real-time guardrails: the newest experiment stopped by guardrail-bot
+// (`make guardrail-demo` or `make guardrail-bench` creates them).
+test("live health: auto-kill timeline", async ({ page, request }) => {
+  const exps = await (await request.get("/api/admin/experiments?status=stopped")).json();
+  const killed = [];
+  for (const e of exps as { id: number; key: string }[]) {
+    if (!e.key.startsWith("gr-demo-") && !e.key.startsWith("gr-ttk-")) continue;
+    const live = await (await request.get(`/api/experiments/${e.id}/live`)).json();
+    if (live.timeline.some((t: { kind: string }) => t.kind === "kill") && live.windows.length > 0) killed.push(e.id);
+  }
+  test.skip(killed.length === 0, "no guardrail-killed experiment; run `make guardrail-demo` first");
+  const id = Math.max(...killed);
+  await page.goto(`/#/experiments/${id}/live`);
+  await expect(page.getByTestId("timeline")).toContainText("guardrail-bot");
+  await expect(page.getByTestId("checks")).toContainText("error_rate");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${OUT}/08-live-health-autokill.png`, fullPage: true });
 });

@@ -1,7 +1,7 @@
 // Package datacheck scans a sink data tree and reports what is in it: rows
 // per topic and kind, every (topic, partition, offset) seen, duplicate rows,
 // duplicate event IDs, leftover temp files and overlapping files. Tests and
-// `make simulate-e2e` use it to prove the sink wrote each record exactly once.
+// `make validate-kafka` use it to prove the sink wrote each record exactly once.
 package datacheck
 
 import (

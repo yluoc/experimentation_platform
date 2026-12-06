@@ -9,7 +9,7 @@ make run-resultsapi &      # results API on :8091 (Vite proxies /api to it)
 make run-assignment &      # admin API on :8090 (the results API proxies /api/admin to it)
 make dashboard             # dev server on http://localhost:5173
 make test-dashboard        # tsc + Vitest component tests
-make dashboard-e2e         # Playwright smoke test + screenshots (needs make up and make dashboard-data)
+make dashboard-e2e         # Playwright smoke test + screenshots (on the make demo database)
 ```
 
 Production build: `npm run build`, then `resultsapi -static dashboard/dist` serves

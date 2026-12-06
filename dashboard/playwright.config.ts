@@ -2,8 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 // `make dashboard-e2e` builds bin/resultsapi and bin/assignment-server and
 // the dashboard (dist/), then this starts both servers on spare ports against
-// $DATABASE_URL (the compose Postgres, loaded by `make dashboard-data`).
-const db = process.env.DATABASE_URL ?? "postgres://abp:abp@localhost:5432/abplatform";
+// $DATABASE_URL (default: the `make demo` database, abp_demo).
+const db = process.env.DATABASE_URL ?? "postgres://abp:abp@localhost:5432/abp_demo";
 const ADMIN = 18090;
 const API = 18091;
 

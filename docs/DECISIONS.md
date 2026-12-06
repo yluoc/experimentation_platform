@@ -445,7 +445,7 @@ Each entry: context → options → decision → consequence. Newest last.
 - **Context:** the sink is a long-running consumer with no "done" signal. The analysis must not start before every event is in Parquet.
 - **Decision:**
   - Compose (`make demo`): poll `rpk group describe` until every partition of both topics has a committed offset equal to its end offset. The sink commits an offset only after the Parquet files holding those records are renamed into place (D20), so committed lag 0 means everything is on disk. Then `pqcheck` must pass once.
-  - Kubernetes (the seed Job): the Job cannot run `rpk` against the group from inside the pipeline image, so it retries `pqcheck` (Parquet vs the simulator's ground truth; it also fails on `.tmp` files) every 10 s for up to `seed.waitSeconds`.
+  - Kubernetes (the seed Job, removed in D68): the Job cannot run `rpk` against the group from inside the pipeline image, so it retries `pqcheck` (Parquet vs the simulator's ground truth; it also fails on `.tmp` files) every 10 s for up to `seed.waitSeconds`.
 - **Consequence:** both waits end in the same check: the Parquet tree matches the ground truth exactly. A real data problem looks like a timeout in Kubernetes; the Job then prints the last pqcheck report.
 
 ## D48. One Helm chart with in-chart Postgres and Redpanda (phase 7)
@@ -454,8 +454,8 @@ Each entry: context → options → decision → consequence. Newest last.
 - **Options:** (a) the Bitnami Postgres chart and the Redpanda chart as dependencies, (b) simple single-replica StatefulSets in our chart.
 - **Decision:** (b), in one chart `deploy/helm/abplatform`. The Redpanda chart brings an operator-style setup (TLS, cert-manager, several brokers) that is far more than a laptop needs. Bitnami's free image catalogue changed in 2025, so the chart would need image overrides anyway.
   - A `setup` Job per Helm revision creates the topics with 6 partitions (auto-create is off, so nothing creates a 1-partition topic first) and applies the migrations. It is a plain Job, not a hook: with `--wait`, a post-install hook would run only after the Deployments are ready, and they wait for the schema.
-  - Assignment, results API and Dagster have an init container that waits for the newest migration (`migrations.latest`, checked against `assignment/migrations/` by `make chart-check`). The sink and the seed Job wait for the topics.
-  - The sink, Dagster and the seed Job share one ReadWriteOnce volume (`/data`). That is enough on a single node; a multi-node cluster needs object storage for the Parquet tree (S3/MinIO), which the sink does not support yet.
+  - Assignment, results API and Dagster have an init container that waits for the newest migration (`migrations.latest`, checked against `assignment/migrations/` by `make chart-check`). The sink and the seed Job (removed in D68) wait for the topics.
+  - The sink, Dagster and the seed Job (removed in D68) share one ReadWriteOnce volume (`/data`). That is enough on a single node; a multi-node cluster needs object storage for the Parquet tree (S3/MinIO), which the sink does not support yet.
   - All pods run as non-root with a read-only root filesystem (except Postgres and Redpanda, whose images write to their data directories), have requests and limits, and readiness/liveness probes. Prometheus scrape annotations are on every pod that serves metrics: assignment, sink, results API (`/metrics`, D50) and Redpanda (`/public_metrics`).
 - **Consequence:** `helm install` is enough on k3d. For production, Postgres and Redpanda should come from managed services or their operators; the chart's `postgres`/`redpanda` sections would then be replaced by connection settings.
 
@@ -463,7 +463,7 @@ Each entry: context → options → decision → consequence. Newest last.
 
 - **Decision:**
   - Every push and PR (`ci.yml`): `make lint test` (Go, Python, TypeScript), generated code and golden vectors up to date, `make chart-check`, integration tests against compose Postgres + Redpanda. PRs also run `buf breaking` against the base branch.
-  - Main (`images.yml`): build the four images, scan each with Trivy, push them to GHCR (`abplatform-<name>:<sha>` and `:main`), then run `deploy/k3d-up.sh` with those images on a k3d cluster: chart install, seed Job, dashboard and API checked through the ingress.
+  - Main (`images.yml`): build the four images, scan each with Trivy, push them to GHCR (`abplatform-<name>:<sha>` and `:main`), then run `deploy/k3d-up.sh` with those images on a k3d cluster: chart install, seed Job (removed in D68), dashboard and API checked through the ingress.
   - Images are built, scanned, and pushed only if the scan passes. Trivy fails the build on HIGH or CRITICAL findings that have a fixed version (`--ignore-unfixed`). Findings without a fix are reported but don't block, since nothing in this repo can act on them. The `pipeline` image is gated on OS packages only (D51).
   - Nightly (`nightly.yml`): `make validate-nightly` runs §1 of the validation suite (2,000 A/A experiments) and `python -m validation check-aa` fails if any false-positive-rate CI misses 0.05. The other sections take 20+ minutes and test power and coverage, which a broken test statistic would also break in A/A.
 - **Consequence:** the seeds are fixed, so the nightly run reproduces the committed `aa.json` exactly unless code or dependencies change. It is a regression test of the statistics, not a fresh random draw. A dependency update (numpy, scipy) that changed the results would show up there first.
@@ -486,3 +486,147 @@ Each entry: context → options → decision → consequence. Newest last.
   - (d) gate the `pipeline` image on OS packages only and report its libraries.
 - **Decision:** (d). The jars' exposure is limited here. Spark runs in local mode inside a batch container: no cluster manager, no UI (`spark.ui.enabled=false`), no Hive metastore, and no listening ports reachable from outside the pod. It reads only Parquet written by our own sink. The three Go images and every OS package stay fully gated.
 - **Consequence:** `make scan` and `images.yml` print the jar findings on every build, so they stay visible ([docs/results/phase7-trivy.txt](results/phase7-trivy.txt)). Revisit when a PySpark 3.5 patch release updates its bundled jars, or when the stack moves to Spark 4. This is a known issue, not a fixed one.
+
+## D52. Streaming technology: a Go consumer, not Spark Structured Streaming (phase 10)
+
+- **Context:** the guardrail job needs event-time 1-minute windows, a ~2-minute watermark, cumulative state, a stream–stream join on `unit_id`, exactly-once restart, and a stop call within seconds of detection. The phase allowed either Spark Structured Streaming (in PySpark already) or a Go consumer with in-memory windowed state, not both.
+- **Options:**
+  - (a) **Spark Structured Streaming.** Native watermarks and stream–stream joins. But it needs the `spark-sql-kafka` connector jars, which are not in the PySpark wheel: an extra download, and more jars for the Trivy story (D51). Micro-batch triggers add seconds per batch, and a JVM sits in the kill path. The always-valid running p is per-look state, which needs `flatMapGroupsWithState`/`applyInPandasWithState`; that state then lives in Spark's checkpoint format, separate from the Postgres action log. The kill/alert side effects would run in `foreachBatch`, where at-least-once replay makes idempotence our problem anyway.
+  - (b) **Go consumer** (`franz-go`, already in the stack) with the state machine in plain Go: windows, join and rules are a few hundred lines, testable without I/O, and run in one process next to the other Go services.
+- **Decision:** (b). Detection is tiny (four metrics, a few experiments × variants); the hard parts are semantics (event time, lateness, join, restart) and side-effect safety, which are easier to get exactly right, and to test deterministically, in code we own. It also keeps the kill path short: measured detection→stop API→SDK in tens of milliseconds (results/guardrails/ttk.txt).
+- **Consequence:** we own watermarking and checkpointing (D53) instead of inheriting Spark's. One process holds all state, so it scales vertically; partitioning by unit across several consumers is possible (state is keyed by unit and experiment) but not built. The detection rules exist twice, Python (reference, `analysis/stats/sequential.py`) and Go (`guardrails/detect`), kept equal by golden vectors.
+
+## D53. Exactly-once restart: whole state + offsets in one Postgres row, no consumer group (phase 10)
+
+- **Context:** "restart must not double-count." Kafka consumer-group commits and a separate state store can disagree after a crash.
+- **Options:** (a) consumer-group offsets + idempotent per-event dedupe (needs every event id in state); (b) Kafka transactions (exactly-once only within Kafka; our outputs are in Postgres); (c) checkpoint the engine state **and** the offsets it covers atomically in the same store, and seek to those offsets on start.
+- **Decision:** (c). Every 5 s the job gob-encodes the engine `State` and writes it with the per-partition next offsets in one `INSERT ... ON CONFLICT` into `guardrail_checkpoints`. On start it restores both and assigns partitions at those offsets (`ConsumePartitions`, no group). Records already fetched when shutting down are processed before the final checkpoint. Outputs are upserts keyed by (experiment, check/variant, minute), and actions go through the idempotent claim (D56), so the replay after a crash only rewrites.
+- **Consequence:**
+  - Tested by `TestRestartDoesNotDoubleCount` (random crashes, final state equals a clean pass) and `TestNoCheckpointWouldDoubleCount`.
+  - Results that depend on *cross-partition arrival order* can differ between a run and its replay: an event near the watermark can be on time in one run and late in the other, and which of a conflicting unit's exposures came first. The test fixture keeps units sticky to partitions and delivers in event-time order, as the real producers (SDK, keyed by unit) do. Counts are never doubled either way.
+  - The checkpoint is the whole state: ~66 B per tracked unit, 131 MB and 1.5 s to serialize at the 2M-unit cap (results/guardrails/state_size.txt). At that scale the next step is an incremental checkpoint (changelog of touched units, or a key-value store such as Pebble), or a shorter unit TTL.
+  - New job name = fresh state. `-from-end` (default) starts a job without a checkpoint at the end of the topics.
+
+## D54. Detection parameters: τ = 5 × threshold, pooled variance, SRM concentration 1000 (phase 10)
+
+- **Context:** the mSPRT mixture scale τ and the Dirichlet concentration trade early detection of large effects against power for small ones; the always-valid guarantee holds for any choice.
+- **Decisions:**
+  - Rate checks: normal mixture centred at 0 with **τ = 5 × the configured threshold** (0.01 if the threshold is 0). The interesting effects are at or a little above the threshold; τ a few times larger keeps power for effects 2–10× the threshold. Variance of p_t − p_c is the **pooled** binomial variance (under H0 the rates are equal, so pooling is the efficient estimate under the null the test controls).
+  - Trigger needs both always-valid **p < α** and the observed difference **> threshold**: "statistically real" and "big enough to care".
+  - Looks start at `min_sample` per arm (skipping looks keeps validity; the normal approximation is poor below it).
+  - SRM: Dirichlet-multinomial Bayes factor with prior α_k = **1000 · θ0_k** (centred on the split). 100 was tried first; 1000 detected a 5% loss of treatment exposures faster at the same α in `test_sequential.py`'s seeded runs.
+- **Consequence:** measured A/A false kills 0.001 per experiment-day [0.000, 0.006] and SRM alerts 0.002 [0.000, 0.007], against 0.32–1.0 for naive per-minute tests (results/guardrails/offline.txt). The Python and Go versions use the same constants (golden vectors).
+
+## D55. Platform-incident guard and SRM as alert-only (phase 10)
+
+- **Context:** when everything degrades (a bad deploy, a dependency outage), treatment and control both get worse. A rate *difference* test usually stays quiet, but the absolute-max check (treatment error rate > 5%) would kill every experiment, and a slightly worse treatment can cross the rate threshold during the chaos.
+- **Decision:**
+  - Control is *degraded* if its error rate over the last 5 closed windows is > 2× **and** > +1 pp above its own previous 30 windows (≥ 500 requests), **or** above half (`IncidentCeilingShare`) of the experiment's `error_rate_max` threshold. The ceiling catches an incident from the first minutes of an experiment (no baseline yet) and one that ramps up slowly.
+  - A degraded control turns every triggered check except SRM into status `incident`: one `incident_alert` (at most every 30 minutes, platform-wide) and `kill_suppressed` rows, never a kill.
+  - **SRM defaults to `alert`.** SRM means the data is untrustworthy, not that users are harmed; the usual cause is logging, and stopping would lose the evidence. Owners can set `auto_kill` per experiment.
+- **Consequence:** a real treatment fault that starts during an incident is not killed until control recovers; humans get the incident alert. Measured in `make guardrail-bench` (results/guardrails/incident.txt).
+
+## D56. Actuator rails: claim-before-stop, circuit breaker, cooldowns (phase 10)
+
+- **Context:** the bot writes to production config. Every rail must hold across restarts and races.
+- **Decisions:**
+  - **Idempotence in the database:** `guardrail_actions` has a partial unique index, one `kill` row per experiment. The bot claims the row (`pending`) *before* calling stop, then marks it `done`/`failed` with the published config version. A failed stop is retried on the next trigger; a 409 because the experiment is already stopped counts as done. On start the bot loads completed kills. So repeated triggers, two bot instances or a restart produce one stop and one audit entry.
+  - **Circuit breaker:** more than N = 3 distinct experiments requesting a kill within M = 10 minutes opens it for the rest of the window; kills become `kill_suppressed` and one `circuit_open` alert asks for a human. Distinct experiments, so one experiment re-triggering does not open it.
+  - **Cooldown:** alerts for one (experiment, check) at most every 15 minutes; after a kill the experiment is skipped entirely (it is stopped; the kill is the cooldown).
+  - **Only stop:** the `Stopper` interface has only `Stop`; the HTTP client calls only `POST /experiments/{id}/stop`. `TestStopperHasOnlyStop` stops compiling if the interface grows.
+  - `auto_kill_enabled` defaults to false (alert only); `dry_run` records `would_kill` and alerts.
+- **Consequence:** each rail has a test in `guardrails/actions` and `TestPGClaimKillIsIdempotent` checks the database side. The breaker state is in memory: a restart closes it (the kills it suppressed are re-evaluated and suppressed again only if the incident persists).
+
+## D57. Tagged events first, bounded unit join as fallback; conflicts stay with the first variant (phase 10)
+
+- **Context:** the fast path must attribute guardrail events to variants. Exposures and metric events are separate streams, and services other than the one hosting the SDK may not know the assignment.
+- **Decisions:**
+  - `MetricEvent.assignments` (new field 7) carries the unit's variants. `client.Track` evaluates locally **without** logging an exposure, so tracking can't inflate exposures or SRM counts. Tagged events need no state.
+  - Untagged events are joined to the unit's first exposure per experiment, keeping only events at or after it. State: units with a 24 h TTL after their last event, capped at 2M units; untagged events waiting for an exposure capped at 100k and dropped when their window closes. Over the caps, events are counted and dropped, never block.
+  - A unit seen in two variants stays in the first one (batch excludes such units, §9). The stream cannot rewrite windows already written; for safety the first variant is the one that served the unit.
+- **Consequence:** sizes are bounded and measured (results/guardrails/state_size.txt). A unit whose exposure arrives more than ~2 minutes (watermark) after its untagged events loses those events.
+
+## D58. How time to kill is measured (phase 10)
+
+- **Context:** "fault starts → detection → stop API → new config at SDK → error rate back to baseline", p50/p95 over ≥ 20 trials.
+- **Decision:** `gbench ttk` runs `bin/livesim` (real SDK, real Kafka, real assignment service, real guardrail job) per trial at 1,000 requests/s, 1× speed, treatment error rate 1% → 5% after 30 s. Stage timestamps come from three processes on one host clock: livesim's report (`fault_start`, `experiment_gone` when the SDK's snapshot no longer has the experiment, `first_request_after_gone` = first request served control afterwards), `guardrail_actions` (`detected_at`, `stop_completed_at`, `config_version`) and `config_versions.published_at`. "Back to baseline" is the first request after the SDK dropped the experiment (every later request is control); as a check, livesim also reports the first full 1-second bucket whose error rate is back near 1%. The guardrail job gets a fresh job name per bench run, so it starts at the end of the topics instead of restoring an old checkpoint and replaying a backlog (a first attempt reused the name and was discarded for that reason). For the 20 trials the circuit breaker is set out of reach (`-circuit-n 1000`): each trial kills one experiment about every 40 s, which would otherwise open it after the fourth; the breaker has its own tests and the incident run uses the default.
+- **Consequence:** detection dominates and is bounded below by statistics (the mSPRT needs enough errors), not by the pipeline. Stage times are from one machine; WSL's clock can be stepped by the host, which would show as a negative or inflated stage (none was seen in the committed run). The result is per-trial in `ttk_trials.csv`.
+
+## D59. Real datasets drive the demo; the simulator stays the source of truth for validation (phase 11)
+
+- **Context:** phase 11 makes three public A/B datasets (Hillstrom, Cookie Cats, Criteo uplift) the default data of `make demo`. The simulator was the only data source before.
+- **Options:** (a) replace the simulator everywhere; (b) datasets for the demo and end-to-end pipeline, simulator for `make validate` and the guardrail benches; (c) keep the demo on the simulator and analyse the datasets offline only.
+- **Decision:** (b). A real dataset has no known true effect, so it cannot show that a test is calibrated or that a CI covers the truth. Only a generator with ground truth can (A/A false-positive rate, injected-effect recovery, peeking inflation, SRM detection). The datasets also have no latency, error or crash events, which the real-time guardrails (phase 10) need. On real data we run the checks that do not need the truth: agreement with an independent pandas/scipy reference, placebo A/A splits of the control arm, and semi-synthetic lifts added to real outcomes (`docs/DATASET_RESULTS.md`).
+- **Consequence:** `make demo` shows real experiments; `DEMO_SOURCE=sim make demo` restored the simulated one until D68 removed it. `make validate`, `make validate-nightly`, `make guardrail-bench` and `make guardrail-demo` are unchanged.
+
+## D60. Imported experiments: assignment from the data, intended split in buckets, synthetic calendar (phase 11)
+
+- **Context:** the datasets record each unit's arm and outcomes but no timestamps, and the platform's experiments are bucket ranges evaluated by the SDK.
+- **Options:** for assignment, re-hash units through the SDK (would invent a new randomisation) or take the dataset's arm. For timestamps, put every event at one instant, or spread them with a seeded generator inside a plausible window.
+- **Decision:** the arm is the dataset's own (`segment`, `version`, `treatment`). The experiment is registered (`python -m datasets register`) with fixed ids 900–902, `source = 'imported'` (migration 0005), status `stopped` and its *intended* split in buckets: Hillstrom 3334/3333/3333, Cookie Cats 5000/5000, Criteo 1500/8500. That is the v2.1 "Treatment Ratio: .85" from ailab.criteo.com; a first draft used .846, the v1 dataset's ratio, which gave SRM p = 0 against v2.1's 15.000% control. SRM is tested against these weights. All datasets start on a synthetic day 0 (2026-11-02T00:00Z). Each adapter documents its timestamp rule (exposure spread over hours or days, outcomes inside the dataset's stated window) and draws them from a seeded stream per (dataset, purpose). Hillstrom's `history` becomes a `spend` event at day −7 ± 12 h, inside CUPED's 14-day pre-period. Event ids are xxh3-128 of `dataset|row|event type|k`, so the same input and seed give byte-identical output, and a replayed duplicate is dropped by the analysis's `event_id` dedupe (D24).
+- **Consequence:** per-unit sums of the events equal the dataset's columns exactly, so final-day results equal the raw-CSV reference (`make datasets-check`). Intermediate daily snapshots and the time series depend on the synthetic calendar and say nothing about the real tests' timing. The admin API refuses every change to an imported experiment (409), and as a stopped experiment it is never in a published config. Its allocation row is released at the synthetic stop time.
+
+## D61. Replay in Go, sharing the emit line format and the sink's Parquet writer (phase 11)
+
+- **Context:** adapter output must reach Kafka in event-time order (keyed by unit, paced, resumable) or go straight to Parquet, and both paths must give identical analysis results.
+- **Options:** a Python replayer (kafka client plus a second Parquet writer) or Go, reusing what `bin/emit` and the sink already have.
+- **Decision:** Go (`replay/`, `bin/replay`). The line parser and the Parquet writer moved from `sink/cmd/emit` into `sink/eventline`, shared by `emit`, `replay` and (through the writer) the sink's own layout. Kafka mode uses franz-go, sets the record key to `unit_id` and the record timestamp to the event's arrival time, and paces with `-rate` (events/s) or `-speedup` (event time ÷ x). Every N lines it flushes the producer and writes a checkpoint (input path, size, first event id, line number); a restart resumes after the last checkpointed line. Delivery is at least once: lines after the last checkpoint can be sent twice, and the analysis drops the duplicates by `event_id`. A checkpoint from another input is refused. Direct mode writes the same `date=/hour=` Parquet layout as the sink, using the sink's lateness and skew rules.
+- **Consequence:** one Parquet writer, so the two modes cannot drift apart. Measured: Kafka-mode and direct-mode results are bit-identical on all four runs, including the full 14M-row Criteo (`docs/results/datasets/kafka_vs_direct_*.txt`). A paced replay turns event-time gaps into wall-clock gaps, so the sink's idle exit must be longer than the longest gap (`SINK_IDLE`). Hillstrom's 6-day gap between pre-period and day 0 is about 17 s at 30,000×.
+
+## D62. CUPED "not applicable" when there is no pre-period data, shown instead of hidden (phase 11)
+
+- **Context:** Cookie Cats (installs) and Criteo have no pre-period events. With a covariate that is zero for everyone, CUPED's θ = cov/var is 0/0.
+- **Options:** report CUPED equal to raw with 0% variance reduction; drop the CUPED columns silently; mark it not applicable.
+- **Decision:** when the covariate has no variance (`has_cov` false), the analysis leaves every `cuped_*` column and `variance_reduction` null and sets `decision_basis = 'raw'`. The dashboard says "CUPED not applicable: this experiment has no pre-period data…" above the scorecard, and the variance-reduction cell reads "n/a (no pre-period)" (ratios still say "n/a (ratio)").
+- **Consequence:** a 0% reduction is never shown when CUPED could not run at all. Hillstrom spend does have a covariate, and its measured reduction is real but tiny (0.04%, D66), which is a different situation from "not applicable".
+
+## D63. Per-experiment metric lists (phase 11)
+
+- **Context:** the datasets' outcomes (`visit`, `conversion`, `spend`, `active_d1`, `active_d7`, `gamerounds`) are not the simulator's metrics, and computing every metric for every experiment would put empty rows on each scorecard.
+- **Decision:** the metric catalogue gains these raw metrics (appended, so the simulator's int8 metric codes keep their order), the derived metrics, and a display name and type (`proportion`, `heavy_tailed`, `ratio`, `count`) for each. A registry entry may list `metrics` (column `experiments.metrics`, migration 0005); without one an experiment gets `DEFAULT_METRICS`, the simulator's seven. The dashboard's labels are generated from the Python catalogue (`dashboard/src/metrics.json`, kept current by a test).
+- **Consequence:** experiments from before phase 11 analyse exactly as before (the analysis tests are unchanged). An experiment's primary metric and guardrails must be in its list (spec validation).
+
+## D64. CI fixtures: a real sample only where the license allows (phase 11)
+
+- **Context:** CI must not download gigabytes or need Kaggle credentials, and the repo must not redistribute rows it may not.
+- **Decision:** `datasets/fixtures/<key>/<file>` mirrors the raw layout (so every command takes `--raw datasets/fixtures`), about 1,000 rows each. Hillstrom (Apache-2.0 on Kaggle) is a deterministic hash sample of the real rows. Cookie Cats' Kaggle license is "other" and Criteo's own release is CC BY-NC-SA 4.0, so both are synthetic rows with the real schema and rough base rates, generated from a seed (`python -m datasets fixtures`), and carry no information about the real data.
+- **Consequence:** `make test` runs the adapters, the direct replay, the Spark job and the reference comparison on all three fixtures. Their numbers are not results and are not quoted anywhere.
+
+## D65. Real-data statistical checks use the stats library on unit sums, not 1,000 Spark runs (phase 11)
+
+- **Context:** the placebo A/A test needs 1,000 random splits per dataset, the semi-synthetic check 1,000 more, and the bootstrap 2,000 resamples. A Spark job per split would take hours.
+- **Decision:** `python -m datasets realchecks` computes per-arm sums from the adapted per-unit table and calls the same `analysis.stats` functions the pipeline uses (Welch, delta-method ratio, CUPED). `make datasets-check` shows that the pipeline's Spark job reproduces the independent pandas/scipy reference on every dataset (largest relative difference 7.8e-15 for estimates and CIs, 1.7e-13 for p-values), and the reference is computed from the same per-unit table. Rates come with 95% Clopper–Pearson CIs.
+- **Consequence:** the checks test the statistics on real data, not Spark's summation. The bootstrap uses Poisson(1) weights within each arm (a standard large-n approximation to the multinomial bootstrap).
+
+## D66. Reporting what the real data say, including the unflattering parts (phase 11)
+
+- **Context:** several real-data results are not the textbook picture: Cookie Cats' split is off (SRM p = 0.0086), CUPED does nothing on Hillstrom spend, and the semi-synthetic mean estimate is biased upward.
+- **Decision:** report them as measured, with the reason. (1) Cookie Cats' arms are 44,700/45,489, SRM p = 0.0086 against 50/50. That is real. It is above the platform's SRM threshold (0.001), so the demo shows the result as trusted, without a banner, and the docs say why: the threshold is strict because SRM is checked on every experiment every day. The imbalance is not re-weighted away. (2) `history` correlates with two-week spend at only 0.022, so CUPED's variance reduction on spend is 0.04%; the covariate is genuine, it just predicts little. (3) Spend is non-zero for 0.57% of the control arm (122 of 21,306 customers), so the relative lift (a ratio of two noisy means) is biased upward in a 10,000-unit half (Jensen; about +3% from a CV² term). The mean estimate of a +5% lift is +9.6% and the median +6.4%, while the delta-method CI still covers +5% in 93.6% [91.9, 95.0]% of splits.
+- **Consequence:** `docs/DATASET_RESULTS.md` carries these as findings, and the README's "Real datasets" section quotes them.
+
+## D67. Freshness on replayed datasets with closed enrollment (phase 11)
+
+- **Context:** the pipeline's freshness check (D36, blocking) requires each topic's newest `hour=` partition to end within 3 hours of the end of the run date: "the sink had caught up with this day". The imported datasets stop enrolling on day 7 (Hillstrom after 6 hours), but their outcomes run to day 21. For the run date 2026-11-22, the newest exposure hour is 14 days old, so the check failed the first dataset demo even though the sink was fully caught up.
+- **Options:** (a) judge freshness by the newest hour of *either* topic; (b) cap the reference at each experiment's end of enrollment, which the registry does not record; (c) make the limit configurable and set it for the dataset demo.
+- **Decision:** (c). `ABP_FRESHNESS_MAX_LAG_HOURS` (default 3, unchanged for live traffic) is set to 360 hours by `demo-pipeline.sh datasets-analyze`. The demo has already waited for committed consumer lag 0, and prints the rows written; that is the evidence the check stands in for.
+- **Consequence:** the check keeps its meaning for the simulator and for live traffic. For the replayed historical datasets, a stalled exposure partition would not be caught by freshness, only by the demo's own lag wait and the row counts. Option (b) would be the general fix if the platform modelled an enrollment end date.
+
+## D68. Demos run only the real datasets; the Kubernetes demo is removed
+
+- **Context:** after phase 11, `make demo` had two data sources: the three real datasets (default) and the simulator (`DEMO_SOURCE=sim`), and the Helm chart had an optional seed Job (`make k3d-up`, also run by the main-branch CI) that loaded the simulated demo into the cluster. Several demo paths meant several sets of instructions and expected results, and the simulated ones showed made-up experiments next to real ones.
+- **Options:** (a) remove the simulator demo paths only; (b) also remove the make targets that run simulated traffic through the pipeline (phases 2–6); (c) delete the simulator entirely. For Kubernetes: switch the seed Job to the real datasets (CI has no copy of them, and the Cookie Cats and Criteo licenses do not allow redistributing their rows, D64), switch it to the small CI fixtures (placeholder numbers on a dashboard), or remove it.
+- **Decision:** (a), and remove the seed Job. `deploy/demo.sh` no longer reads `DEMO_SOURCE`; `deploy/demo-pipeline.sh` keeps only the dataset steps; `simulator/configs/demo.toml` is gone. The chart has no `seed` values or Job, and its Dagster reads the registry from Postgres (`ABP_REGISTRY=postgres`), where the admin API creates experiments. `make k3d-up` (and CI's k3d smoke test) installs the chart and checks the dashboard and the results API through the ingress, without data. The simulator stays, because only a generator with ground truth can validate the statistics (D59): `make validate`, `make validate-nightly`, the guardrail benches and the phase 2–6 targets still use it.
+- **Consequence:** `make demo` needs `make datasets` first (uv and Kaggle credentials); without the raw files it stops with that instruction. The k3d smoke test no longer checks that data flows end to end inside the cluster (Kafka → sink → Dagster → Postgres); that path is covered by `make demo` and `make test-integration` on compose. The phase 7 measurements ([phase7-demo.txt](results/phase7-demo.txt), 241 s; [phase7-k3d.txt](results/phase7-k3d.txt), 278 s) are kept as records of that phase, not as commands to rerun.
+
+## D69. Remove the simulator tooling that the real datasets made redundant
+
+- **Context:** an audit after D68 sorted everything built on generated data into three groups. (1) Must stay: the simulator and `make validate`, livesim and the guardrail benches, the orchestration fault tests, the Spark ground-truth tests, the SDK assignment path, the synthetic CI fixtures. Real data has no known effect, no faults, no latency/error events, and bypasses the SDK. (2) Could go, at a cost. (3) Generated run output on disk.
+- **Options:** keep everything; remove (2) and (3); remove (2) selectively.
+- **Decision:** remove (2) and (3).
+  - `make simulate`, `simulate-e2e`, `analyze`, `analyze-report` and `analysis/report.py`'s CLI (its `compare_rows` moved into `analysis/tests/test_e2e.py`), `deploy/summarize_run.py`. `deploy/simulate-e2e.sh` stays: `make validate-kafka` uses it, and its `CONFIG` is now required.
+  - `make bench-pipeline` keeps only `pipebench` (the README's 779k–789k events/s). The 28-day simulated history replay (31.7k events/s into 11.9k small files) and the direct-path runs are gone; that removal also fixed a bug, since phase 5 had redefined `PIPE_OUT` to a directory, which `bench-pipeline`'s recipe then used.
+  - `make delta-bootstrap` and `analysis/checks/`. `datasets-realchecks` compares the delta method with the bootstrap on real data, and `make validate` measures the naive CI's under-coverage.
+  - `make pipeline-demo` (phase 5). The late-data sensor and backfill keep their tests in `orchestration/tests/`.
+  - `make dashboard-data`, `make dashboard-truth` and their scripts; `simulator/configs/` (e2e.toml, dashboard.toml). `make dashboard-e2e` now runs on the `make demo` database: the smoke test opens Hillstrom, and the six screenshots of the simulated set (01–06) are removed.
+  - The generated runs under `data/` (`runs/{fast,pipeline,dashboard,e2e,validation-e2e}`, `e2e/`, `validation-e2e/`; about 1.1 GB, git-ignored).
+- **Consequence:** the results files those targets produced (`phase2-pipeline.txt`'s simulator part, `phase3-*.txt`, `phase5-pipeline/`, `phase6-dashboard-truth.txt`) are kept as records of their phases, not as commands to rerun; the docs that quote them say so. The README no longer shows the SRM banner, CUPED toggle, time series or health pages: none of the real datasets fails SRM (Cookie Cats p = 0.0086 is above the 0.001 threshold). Those pages are still covered by the Vitest component tests. Nothing in `make test`, `make validate` or the guardrail benches lost coverage.

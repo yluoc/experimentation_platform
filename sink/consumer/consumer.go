@@ -45,7 +45,7 @@ type Config struct {
 
 	// IdleExit, if > 0, makes Run return (after a final flush and commit)
 	// once no record has arrived for this long after the first one. Used by
-	// batch runs (make simulate-e2e) and tests.
+	// batch runs (make validate-kafka, make datasets-kafka) and tests.
 	IdleExit time.Duration
 	// PollTimeout bounds one poll so age-based flushes run on idle
 	// partitions. Default 250ms.

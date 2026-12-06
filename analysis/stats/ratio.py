@@ -63,7 +63,7 @@ def naive_proportion(successes: float, trials: float) -> tuple[float, float]:
     Treats every denominator unit (each impression) as an independent
     Bernoulli trial. Correct only if trials are independent; with
     user-level randomization they are not, and this under-covers
-    (docs/results/phase3-delta-vs-bootstrap.txt). Kept for comparison only.
+    (docs/VALIDATION.md, ratio-metric coverage). Kept for comparison only.
     """
     if trials <= 0:
         return math.nan, math.nan
