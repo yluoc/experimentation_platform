@@ -1,0 +1,11 @@
+# produced by: make guardrail-bench (statesize)
+# date: 2026-12-06T16:46:44Z  commit: 8e8a898-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Postgres and Redpanda (single node) in Docker
+
+$ bin/gbench statesize
+units  experiments/unit  pending  heap_MB  heap_B/unit  checkpoint_MB  checkpoint_B/unit  marshal_ms
+ 100000                 2    10000     16.0          160            6.7                 67          50
+ 500000                 2    10000     85.2          170           32.7                 65         317
+1000000                 2    10000    169.1          169           65.2                 65         705
+2000000                 2    10000    336.8          168          131.2                 66        1507

@@ -1,0 +1,52 @@
+{
+  "fault_start_minute": 30,
+  "looks": "one per event-time minute; a kill before minute 30 would be a false kill and is not counted",
+  "max_hours": 6,
+  "results": [
+    {
+      "lift_pp": 0.5,
+      "runs": 200,
+      "detected": 200,
+      "median_minutes_to_detect": 21,
+      "p90_minutes_to_detect": 30,
+      "first_check": {
+        "error_rate": 200
+      },
+      "share_within_10_min": 0.05,
+      "share_within_60_min": 1
+    },
+    {
+      "lift_pp": 1,
+      "runs": 200,
+      "detected": 200,
+      "median_minutes_to_detect": 9,
+      "p90_minutes_to_detect": 11,
+      "first_check": {
+        "error_rate": 200
+      },
+      "share_within_10_min": 0.885,
+      "share_within_60_min": 1
+    },
+    {
+      "lift_pp": 2,
+      "runs": 200,
+      "detected": 200,
+      "median_minutes_to_detect": 4,
+      "p90_minutes_to_detect": 5,
+      "first_check": {
+        "error_rate": 200
+      },
+      "share_within_10_min": 1,
+      "share_within_60_min": 1
+    }
+  ],
+  "seed": 20261206,
+  "traffic": {
+    "requests_per_minute_per_arm": 3000,
+    "new_units_per_minute_per_arm": 200,
+    "base_error_rate": 0.01,
+    "base_crash_rate": 0.0005,
+    "latency_median_ms": 50,
+    "latency_sigma": 0.5
+  }
+}

@@ -1,0 +1,35 @@
+# produced by: make guardrail-bench (ttk)
+# date: 2026-12-06T16:46:49Z  commit: 8e8a898-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Postgres and Redpanda (single node) in Docker
+
+$ bin/gbench ttk -trials 20
+trial  1 gr-ttk-1206164649-01: detect    3617 ms, stop API   21 ms, publish->SDK   17 ms, SDK->first control request  2.24 ms, total    3640 ms; 1 s window at baseline after  5200 ms (error_rate) 
+trial  2 gr-ttk-1206164649-02: detect    4661 ms, stop API   15 ms, publish->SDK   12 ms, SDK->first control request  4.33 ms, total    4681 ms; 1 s window at baseline after  6240 ms (error_rate) 
+trial  3 gr-ttk-1206164649-03: detect    4566 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  7.48 ms, total    4588 ms; 1 s window at baseline after  6257 ms (error_rate) 
+trial  4 gr-ttk-1206164649-04: detect    3817 ms, stop API   15 ms, publish->SDK   11 ms, SDK->first control request  8.33 ms, total    3840 ms; 1 s window at baseline after  5230 ms (error_rate) 
+trial  5 gr-ttk-1206164649-05: detect    5719 ms, stop API   15 ms, publish->SDK   12 ms, SDK->first control request  6.23 ms, total    5740 ms; 1 s window at baseline after  7270 ms (error_rate) 
+trial  6 gr-ttk-1206164649-06: detect    5763 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  3.26 ms, total    5781 ms; 1 s window at baseline after  7240 ms (error_rate) 
+trial  7 gr-ttk-1206164649-07: detect    2820 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  6.20 ms, total    2840 ms; 1 s window at baseline after  4250 ms (error_rate) 
+trial  8 gr-ttk-1206164649-08: detect    2719 ms, stop API   13 ms, publish->SDK   10 ms, SDK->first control request  8.27 ms, total    2740 ms; 1 s window at baseline after  4260 ms (error_rate) 
+trial  9 gr-ttk-1206164649-09: detect    6011 ms, stop API   13 ms, publish->SDK   10 ms, SDK->first control request  6.14 ms, total    6031 ms; 1 s window at baseline after  7260 ms (error_rate) 
+trial 10 gr-ttk-1206164649-10: detect    4068 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  8.34 ms, total    4091 ms; 1 s window at baseline after  5230 ms (error_rate) 
+trial 11 gr-ttk-1206164649-11: detect    4963 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  3.25 ms, total    4981 ms; 1 s window at baseline after  6233 ms (error_rate) 
+trial 12 gr-ttk-1206164649-12: detect    4017 ms, stop API   13 ms, publish->SDK   11 ms, SDK->first control request 10.30 ms, total    4041 ms; 1 s window at baseline after  5250 ms (error_rate) 
+trial 13 gr-ttk-1206164649-13: detect    6118 ms, stop API   12 ms, publish->SDK   10 ms, SDK->first control request  9.38 ms, total    6140 ms; 1 s window at baseline after  7240 ms (error_rate) 
+trial 14 gr-ttk-1206164649-14: detect    1954 ms, stop API   13 ms, publish->SDK   10 ms, SDK->first control request  6.28 ms, total    1974 ms; 1 s window at baseline after  3173 ms (error_rate) 
+trial 15 gr-ttk-1206164649-15: detect    2962 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  4.39 ms, total    2981 ms; 1 s window at baseline after  4230 ms (error_rate) 
+trial 16 gr-ttk-1206164649-16: detect    3965 ms, stop API   13 ms, publish->SDK   11 ms, SDK->first control request  2.33 ms, total    3981 ms; 1 s window at baseline after  5220 ms (error_rate) 
+trial 17 gr-ttk-1206164649-17: detect    3803 ms, stop API   13 ms, publish->SDK   10 ms, SDK->first control request  6.21 ms, total    3822 ms; 1 s window at baseline after  5221 ms (error_rate) 
+trial 18 gr-ttk-1206164649-18: detect    4521 ms, stop API   13 ms, publish->SDK    9 ms, SDK->first control request  6.22 ms, total    4540 ms; 1 s window at baseline after  6220 ms (error_rate) 
+trial 19 gr-ttk-1206164649-19: detect    3268 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  8.26 ms, total    3290 ms; 1 s window at baseline after  5230 ms (error_rate) 
+trial 20 gr-ttk-1206164649-20: detect    2962 ms, stop API   14 ms, publish->SDK   11 ms, SDK->first control request  9.35 ms, total    2986 ms; 1 s window at baseline after  4185 ms (error_rate) 
+stage                                   p50 ms    p95 ms
+1_fault_to_detection                       3965      6011
+2_detection_to_stop_api_returned             14        15
+3_config_published_to_sdk                    11        12
+4_sdk_config_to_first_request_served_control        6         9
+detection_to_sdk_config                      14        15
+fault_to_first_full_second_at_baseline_error_rate     5230      7260
+total_fault_to_first_request_served_control     3981      6031
+killed 20/20; requests served treatment after the SDK dropped the experiment: 0

@@ -1,0 +1,48 @@
+# produced by: make guardrail-bench (incident)
+# date: 2026-12-06T17:00:22Z  commit: 8e8a898-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Postgres and Redpanda (single node) in Docker
+
+$ bin/gbench incident
+{
+  "actions": {
+    "incident_alert": 1,
+    "kill_suppressed": 3
+  },
+  "control_degrade_error_rate": 0.08,
+  "experiment_ids": [
+    135,
+    136,
+    137
+  ],
+  "experiments": [
+    "gr-inc-1206170022-1",
+    "gr-inc-1206170022-2",
+    "gr-inc-1206170022-3"
+  ],
+  "non_ok_status_minutes": [
+    {
+      "Exp": 135,
+      "Check": "error_rate_max",
+      "Status": "incident",
+      "Minutes": 15
+    },
+    {
+      "Exp": 136,
+      "Check": "error_rate_max",
+      "Status": "incident",
+      "Minutes": 15
+    },
+    {
+      "Exp": 137,
+      "Check": "error_rate_max",
+      "Status": "incident",
+      "Minutes": 15
+    }
+  ],
+  "pass": true,
+  "speed": 10,
+  "still_running": 3,
+  "wall_seconds": 150
+}
+webhook alerts received during the bench, by kind: {'auto_kill': 20, 'platform_incident': 1}
