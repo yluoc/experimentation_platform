@@ -1,8 +1,10 @@
 """Data-quality checks on the raw event tree, one ``date=`` partition at a time.
 
-Each function returns an :class:`Outcome`; orchestration/assets.py turns it
-into a Dagster asset check result. Which checks block is decided there
-(DESIGN.md §13): schema and freshness block, volume and duplicates warn.
+Each function returns an :class:`Outcome`; :mod:`pipeline.steps` decides
+what a failure does (DESIGN.md §13): schema and freshness block, volume and
+duplicates warn. The checks read the Parquet with DuckDB, the way the SQL
+engine reads it (``analysis/sql/01_events.sql``): the same file list, columns
+matched by name.
 
 - **freshness**: the newest ``hour=`` partition of the topic (any date) must
   end no earlier than ``max_lag_hours`` before the end of the run date. The
@@ -12,10 +14,10 @@ into a Dagster asset check result. Which checks block is decided there
 - **volume**: rows in ``date=D`` within ±``tolerance`` of the median of the
   ``history_days`` days before it. Skipped (passes, says so) while fewer than
   ``history_days`` earlier days have data, e.g. the first week of exposures.
-- **schema**: the partition is read with the analysis schema, as the analysis
-  reads it; every key column must be non-null and non-empty. A file whose
-  schema lacks a column reads as nulls in it, so this also finds files with
-  missing or renamed columns, and names them.
+- **schema**: the partition is read into the analysis column types, as the
+  analysis reads it; every key column must be non-null and non-empty. A file
+  whose schema lacks a column reads as nulls in it, so this also finds files
+  with missing or renamed columns, and names them.
 - **duplicates**: the share of rows in ``date=D`` that repeat an ``event_id``.
   The analysis removes them; a high rate points at a producer retry bug.
 """
@@ -27,12 +29,22 @@ import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
+import duckdb
 
-from analysis.jobs.suffstats import EXPOSURE_SCHEMA, METRIC_SCHEMA
+from analysis.sqlengine import list_files
 
-SCHEMAS = {"exposures": EXPOSURE_SCHEMA, "metrics": METRIC_SCHEMA}
+# The analysis column types of the key columns (analysis/sql/01_events.sql).
+KEY_TYPES = {
+    "event_id": "VARCHAR",
+    "ts": "TIMESTAMPTZ",
+    "unit_id": "VARCHAR",
+    "unit_type": "VARCHAR",
+    "experiment_id": "BIGINT",
+    "variant": "VARCHAR",
+    "metric_name": "VARCHAR",
+    "value": "DOUBLE",
+    "ingest_ts": "TIMESTAMPTZ",
+}
 KEY_COLUMNS = {
     "exposures": (
         "event_id",
@@ -45,7 +57,6 @@ KEY_COLUMNS = {
     ),
     "metrics": ("event_id", "ts", "unit_id", "unit_type", "metric_name", "value", "ingest_ts"),
 }
-STRING_KEYS = {"event_id", "unit_id", "unit_type", "variant", "metric_name"}
 
 
 @dataclass
@@ -92,30 +103,34 @@ def freshness(data_root: Path, topic: str, run_date: dt.date, max_lag_hours: flo
     )
 
 
-def _read(spark: SparkSession, data_root: Path, topic: str, lo: dt.date, hi: dt.date):
-    root = Path(data_root) / topic
-    if not root.is_dir():
-        return None
-    df = (
-        spark.read.schema(SCHEMAS[topic])
-        .option("basePath", str(root))
-        .option("pathGlobFilter", "*.parquet")
-        .parquet(str(root))
-    )
-    return df.where((F.col("date") >= F.lit(lo)) & (F.col("date") <= F.lit(hi)))
+def _files(data_root: Path, topic: str, lo: dt.date, hi: dt.date) -> list[str]:
+    return list_files(Path(data_root), topic, lo, hi)
 
 
-def daily_rows(
-    spark: SparkSession, data_root: Path, topic: str, lo: dt.date, hi: dt.date
-) -> dict[dt.date, int]:
-    df = _read(spark, data_root, topic, lo, hi)
-    if df is None:
+def _con() -> duckdb.DuckDBPyConnection:
+    """Counts and null checks only: nothing large enough to spill."""
+    con = duckdb.connect(":memory:")
+    con.execute("SET TimeZone = 'UTC'")
+    return con
+
+
+def daily_rows(data_root: Path, topic: str, lo: dt.date, hi: dt.date) -> dict[dt.date, int]:
+    files = _files(data_root, topic, lo, hi)
+    if not files:
         return {}
-    return {r["date"]: r["count"] for r in df.groupBy("date").count().collect()}
+    rows = (
+        _con()
+        .execute(
+            "SELECT date, count(*) FROM read_parquet($f, hive_partitioning = true, "
+            "union_by_name = true) GROUP BY date",
+            {"f": files},
+        )
+        .fetchall()
+    )
+    return {d: n for d, n in rows}
 
 
 def volume(
-    spark: SparkSession,
     data_root: Path,
     topic: str,
     run_date: dt.date,
@@ -123,7 +138,7 @@ def volume(
     history_days: int = 7,
 ) -> Outcome:
     lo = run_date - dt.timedelta(days=history_days)
-    counts = daily_rows(spark, data_root, topic, lo, run_date)
+    counts = daily_rows(data_root, topic, lo, run_date)
     rows = counts.get(run_date, 0)
     history = [counts.get(lo + dt.timedelta(days=i), 0) for i in range(history_days)]
     meta = {"rows": rows, "trailing_days": history, "tolerance": tolerance}
@@ -145,47 +160,47 @@ def volume(
     )
 
 
-def schema(spark: SparkSession, data_root: Path, topic: str, run_date: dt.date) -> Outcome:
+def _bad(c: str) -> str:
+    col = f"CAST({c} AS {KEY_TYPES[c]})"  # names are constants of this module
+    if KEY_TYPES[c] == "VARCHAR":
+        return f"({col} IS NULL OR length({col}) = 0)"
+    return f"({col} IS NULL)"
+
+
+def schema(data_root: Path, topic: str, run_date: dt.date) -> Outcome:
+    files = _files(data_root, topic, run_date, run_date)
+    if not files:
+        return Outcome(True, f"no {topic} partition for {run_date}", {"rows": 0})
+    keys = KEY_COLUMNS[topic]
+    con = _con()
+    src = "read_parquet($f, union_by_name = true, filename = true)"
     try:
-        df = _read(spark, data_root, topic, run_date, run_date)
-        if df is None:
-            return Outcome(True, f"no {topic} partition for {run_date}", {"rows": 0})
-        keys = KEY_COLUMNS[topic]
-
-        def bad(c):
-            col = F.col(c)
-            return col.isNull() | (F.length(col) == 0) if c in STRING_KEYS else col.isNull()
-
-        any_bad = F.lit(False)
-        for c in keys:
-            any_bad = any_bad | bad(c)
-        agg = df.agg(
-            F.count(F.lit(1)).alias("rows"),
-            *[F.sum(bad(c).cast("long")).alias(c) for c in keys],
-        ).collect()[0]
-        rows = agg["rows"]
-        null_counts = {c: int(agg[c] or 0) for c in keys if agg[c]}
-        files = []
+        sums = ", ".join(f"sum(CASE WHEN {_bad(c)} THEN 1 ELSE 0 END)" for c in keys)
+        rows, *bad = con.execute(f"SELECT count(*), {sums} FROM {src}", {"f": files}).fetchone()
+        null_counts = {c: int(n) for c, n in zip(keys, bad, strict=True) if n}
+        files_bad = []
         if null_counts:
-            files = [
-                r["f"]
-                for r in df.where(any_bad)
-                .select(F.input_file_name().alias("f"))
-                .distinct()
-                .limit(5)
-                .collect()
+            any_bad = " OR ".join(_bad(c) for c in keys)
+            files_bad = [
+                r[0]
+                for r in con.execute(
+                    f"SELECT DISTINCT filename FROM {src} WHERE {any_bad} ORDER BY 1 LIMIT 5",
+                    {"f": files},
+                ).fetchall()
             ]
-    except Exception as e:  # unreadable file or incompatible column type
+    except duckdb.Error as e:  # unreadable file or incompatible column type
         return Outcome(False, f"{topic} partition {run_date} is unreadable: {e}"[:500])
     missing = {}
-    for f in files:
-        cols = set(spark.read.parquet(f).columns)
+    for f in files_bad:
+        cols = {
+            r[0] for r in con.execute("SELECT name FROM parquet_schema($f)", {"f": f}).fetchall()
+        }
         if gone := [c for c in keys if c not in cols]:
             missing[f.rsplit("/", 1)[-1]] = gone
     meta = {
         "rows": rows,
         "bad_key_rows": null_counts,
-        "files": [f.rsplit("/", 1)[-1] for f in files],
+        "files": [f.rsplit("/", 1)[-1] for f in files_bad],
     }
     if missing:
         meta["missing_columns"] = missing
@@ -196,16 +211,18 @@ def schema(spark: SparkSession, data_root: Path, topic: str, run_date: dt.date) 
     return Outcome(False, f"{topic} {run_date}: {what}{extra}", meta)
 
 
-def duplicates(
-    spark: SparkSession, data_root: Path, topic: str, run_date: dt.date, max_rate: float
-) -> Outcome:
-    df = _read(spark, data_root, topic, run_date, run_date)
-    if df is None:
+def duplicates(data_root: Path, topic: str, run_date: dt.date, max_rate: float) -> Outcome:
+    files = _files(data_root, topic, run_date, run_date)
+    if not files:
         return Outcome(True, f"no {topic} partition for {run_date}", {"rows": 0})
-    r = df.agg(
-        F.count(F.lit(1)).alias("rows"), F.countDistinct("event_id").alias("distinct")
-    ).collect()[0]
-    rows, distinct = r["rows"], r["distinct"]
+    rows, distinct = (
+        _con()
+        .execute(
+            "SELECT count(*), count(DISTINCT event_id) FROM read_parquet($f, union_by_name = true)",
+            {"f": files},
+        )
+        .fetchone()
+    )
     rate = 1 - distinct / rows if rows else 0.0
     return Outcome(
         rate <= max_rate,

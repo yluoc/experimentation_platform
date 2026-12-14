@@ -1,4 +1,4 @@
-"""Pieces of the pipeline that need no Spark: fingerprints, swaps, alerts, registry."""
+"""Pieces of the pipeline that need no data run: fingerprints, swaps, alerts, registry."""
 
 import datetime as dt
 import json
@@ -9,29 +9,10 @@ import pytest
 
 from analysis import spec as spec_mod
 from analysis.store import swap_into_place, temp_path, write_json
-from orchestration import alerts, fingerprint, registry, sensors
-from orchestration.testing import read_alerts
+from pipeline import alerts, fingerprint, registry
+from pipeline.testing import SPEC, read_alerts, touch
 
 D = dt.date.fromisoformat
-
-SPEC = {
-    "experiment_id": 1,
-    "key": "e",
-    "unit_type": "user_id",
-    "started_at": "2026-03-05T00:00:00Z",
-    "stopped_at": "2026-03-10T00:00:00Z",
-    "pre_days": 2,
-    "variants": [
-        {"key": "control", "weight": 0.5, "is_control": True},
-        {"key": "t", "weight": 0.5, "is_control": False},
-    ],
-}
-
-
-def touch(root, topic, day, hour, name, data=b"x"):
-    d = root / topic / f"date={day}" / f"hour={hour:02d}"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / name).write_bytes(data)
 
 
 def test_fingerprint_changes_only_for_run_dates_that_read_the_new_file(tmp_path):
@@ -53,34 +34,6 @@ def test_fingerprint_changes_only_for_run_dates_that_read_the_new_file(tmp_path)
     assert all(
         fingerprint.inputs(tmp_path, specs2, d).fingerprint != after[d].fingerprint for d in days
     )
-
-
-def test_stale_partitions_and_settle(tmp_path):
-    specs = [spec_mod.from_dict(SPEC)]
-    data, res = tmp_path / "data", tmp_path / "results"
-    for day in ("2026-03-04", "2026-03-05", "2026-03-06"):
-        touch(data, "exposures", day, 1, "a.parquet")
-    for day in ("2026-03-05", "2026-03-06"):
-        (res / f"date={day}").mkdir(parents=True)
-        fingerprint.save(
-            res / f"date={day}" / "inputs.json", fingerprint.inputs(data, specs, D(day))
-        )
-    assert sensors.materialized_dates(res) == [D("2026-03-05"), D("2026-03-06")]
-    assert sensors.stale_partitions(res, data, specs) == []
-    touch(data, "metrics", "2026-03-04", 7, "late.parquet")  # before both run dates
-    stale = sensors.stale_partitions(res, data, specs)
-    assert [s.date for s in stale] == [D("2026-03-05"), D("2026-03-06")]
-    # Files younger than the settle time: wait for a later tick.
-    assert sensors.stale_partitions(res, data, specs, settle_seconds=3600) == []
-
-
-def test_cascade(tmp_path):
-    for day in ("2026-03-05", "2026-03-06", "2026-03-09"):
-        (tmp_path / f"date={day}").mkdir()
-        (tmp_path / f"date={day}" / "inputs.json").write_text("{}")
-    (tmp_path / "date=2026-03-10").mkdir()  # never ran: no inputs.json
-    got = sensors.cascade(D("2026-03-04"), D("2026-03-05"), tmp_path)
-    assert got == [D("2026-03-04"), D("2026-03-05"), D("2026-03-06"), D("2026-03-09")]
 
 
 def test_swap_replaces_directories_and_files(tmp_path):

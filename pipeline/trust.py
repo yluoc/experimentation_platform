@@ -13,6 +13,8 @@ from __future__ import annotations
 import subprocess
 from collections import defaultdict
 
+from analysis.store import RESULTS_LOCK
+
 MULTI_VARIANT_WARN = 0.001
 
 
@@ -115,6 +117,9 @@ def write_postgres(verdicts: list[dict], database_url: str) -> int:
             "-tA",
             "-v",
             "ON_ERROR_STOP=1",
+            "--single-transaction",
+            "-c",
+            RESULTS_LOCK,
             "-c",
             update_sql(verdicts),
         ],

@@ -1,0 +1,70 @@
+# `make pipeline-demo` (phase 13): 14 simulated days through the Airflow DAGs, with
+# late data. The phase 5 demo's config (simulator/configs/e2e.toml at
+# accb7ef, removed in 67bd937), restored unchanged so the two runs compare:
+# about 4 million events, two experiments in one layer (mutually exclusive) and
+# one in another (independent).
+seed = 20261204
+users = 90000
+start = "2026-11-16T00:00:00Z"   # experiment start; the pre-period precedes it
+days = 14
+pre_days = 14
+pre_existing_fraction = 0.6
+lateness_hours = 48              # must match the sink's -lateness
+
+[behavior]
+sessions_per_day = 0.8
+propensity_sigma = 0.9
+impressions_per_session = 8.0
+ctr = 0.05
+purchase_prob = 0.03
+revenue_mean = 40.0
+revenue_sigma = 1.0
+latency_ms_median = 250.0
+latency_sigma = 0.35
+
+[faults]
+duplicate_rate = 0.01
+late_rate = 0.01
+
+[[experiments]]
+key = "checkout_button"
+layer = "checkout"
+primary_metric = "revenue"        # analysis settings, copied to experiments.json
+guardrails = ["latency_per_session"]
+allocation = [[0, 5000]]
+variants = [
+  { key = "control", weight = 0.5, control = true },
+  { key = "treatment", weight = 0.5 },
+]
+[experiments.effects.treatment]
+revenue = 0.05        # +5% revenue per session
+clicks = 0.02         # +2% CTR
+
+[[experiments]]
+key = "checkout_copy"
+layer = "checkout"
+primary_metric = "sessions"
+allocation = [[5000, 10000]]
+variants = [
+  { key = "control", weight = 0.5, control = true },
+  { key = "treatment", weight = 0.5 },
+]
+[experiments.effects.treatment]
+sessions = 0.02
+
+[[experiments]]
+key = "home_feed"
+layer = "home"
+primary_metric = "sessions"
+guardrails = ["latency_per_session"]
+variants = [
+  { key = "control", weight = 0.34, control = true },
+  { key = "small", weight = 0.33 },
+  { key = "large", weight = 0.33 },
+]
+[experiments.effects.small]
+sessions = 0.01
+latency_ms = 0.02
+[experiments.effects.large]
+sessions = 0.03
+latency_ms = { value = 15.0, kind = "absolute" }   # +15 ms per session

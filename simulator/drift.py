@@ -7,15 +7,16 @@ of the exposures tree: exposures of that day under new event ids, but the unit c
 called ``user_id`` instead of ``unit_id``. The analysis reads every topic with
 an explicit schema, so these rows come back with a null ``unit_id``, which the
 orchestration schema check must catch before they reach any result.
+
+Written with DuckDB: timestamps as TIMESTAMP(MICROS, UTC), like the sink.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import shutil
-import tempfile
 from pathlib import Path
 
+import duckdb
 import numpy as np
 
 from simulator.simulate import SimResult, _uuids, unit_id
@@ -25,8 +26,6 @@ FILE_NAME = "exposures.v1-legacy-0-0.parquet"
 
 
 def write_drift_file(res: SimResult, data_dir: Path, date: dt.date) -> Path:
-    from analysis.jobs.spark import session
-
     e = res.exposures
     day0 = int(dt.datetime.combine(date, dt.time(), dt.UTC).timestamp()) * 1_000_000
     idx = np.flatnonzero((e.ts_us >= day0) & (e.ts_us < day0 + 86_400_000_000))[:ROWS]
@@ -52,18 +51,19 @@ def write_drift_file(res: SimResult, data_dir: Path, date: dt.date) -> Path:
                 j,
             )
         )
-    schema = (
-        "event_id string, ts timestamp, user_id string, unit_type string, experiment_id long, "
-        "layer_id long, variant string, config_version long, ingest_ts timestamp, "
-        "kafka_partition int, kafka_offset long"
+    columns = (
+        "event_id VARCHAR, ts TIMESTAMPTZ, user_id VARCHAR, unit_type VARCHAR, "
+        "experiment_id BIGINT, layer_id BIGINT, variant VARCHAR, config_version BIGINT, "
+        "ingest_ts TIMESTAMPTZ, kafka_partition INTEGER, kafka_offset BIGINT"
     )
-    spark = session(shuffle_partitions=1, driver_memory="1g")
     hour_dir = data_dir / "exposures" / f"date={date.isoformat()}" / "hour=12"
     hour_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=data_dir) as tmp:
-        out = Path(tmp) / "x"
-        spark.createDataFrame(rows, schema).coalesce(1).write.parquet(str(out))
-        part = next(out.glob("part-*.parquet"))
-        target = hour_dir / FILE_NAME
-        shutil.move(part, target)
+    con = duckdb.connect(":memory:")
+    con.execute("SET TimeZone = 'UTC'")
+    con.execute(f"CREATE TABLE legacy ({columns})")  # a constant
+    con.executemany(f"INSERT INTO legacy VALUES ({', '.join('?' * 11)})", rows)
+    target = hour_dir / FILE_NAME
+    tmp = hour_dir / (FILE_NAME + ".tmp")  # the sink's convention: never read as *.parquet
+    con.table("legacy").write_parquet(str(tmp))
+    tmp.rename(target)
     return target

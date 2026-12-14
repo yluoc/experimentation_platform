@@ -20,9 +20,9 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from analysis.jobs.suffstats import active_specs, read_range
 from analysis.spec import ExperimentSpec
-from orchestration import registry
+from analysis.sqlengine import active_specs, read_range
+from pipeline import registry
 
 TOPICS = ("exposures", "metrics")
 INPUTS_FILE = "inputs.json"

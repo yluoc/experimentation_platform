@@ -1,6 +1,6 @@
 """Webhook stub: a local HTTP endpoint that appends every POSTed alert to a file.
 
-    uv run python -m orchestration.webhook --port 8765 --out data/alerts.jsonl
+    uv run python -m pipeline.webhook --port 8765 --out data/alerts.jsonl
 
 Stands in for Slack/PagerDuty so alerting is demoable offline. One JSON
 object per line, as received, plus the time it arrived.
@@ -43,7 +43,7 @@ def make_server(out: Path, host: str = "127.0.0.1", port: int = 8765) -> Threadi
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="python -m orchestration.webhook", description=__doc__)
+    p = argparse.ArgumentParser(prog="python -m pipeline.webhook", description=__doc__)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--out", default="data/alerts.jsonl")

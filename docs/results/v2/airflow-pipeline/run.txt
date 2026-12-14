@@ -1,0 +1,85 @@
+# Phase 13 pipeline demo, produced by: make pipeline-demo (deploy/pipeline-demo.sh)
+# date: 2026-12-14T05:59:10Z  commit: 67bd937-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24
+# Airflow in docker compose (airflow standalone, LocalExecutor); results in database abp_pipeline_demo
+== reset: databases abp_pipeline_demo (results, pipeline_runs) and airflow_pipeline_demo (Airflow metadata)
+migrate: applying 0006_pipeline_runs
+
+$ python -m simulator --config simulator/configs/pipeline.toml --mode parquet --out data/runs/airflow-pipeline --arrived-before 2026-11-27T02:00:00Z
+simulated 90000 users, seed 20261204: 178411 exposures, 3788964 metric events (1.9s); output parquet in 13.5s; ground truth: data/runs/airflow-pipeline/ground_truth.json
+
+$ make airflow  # Airflow 3.4.1, DAG days 2026-11-16..2026-11-26
+ Container abplatform-airflow-1  Creating
+ Container abplatform-airflow-1  Created
+ Container abplatform-airflow-1  Starting
+ Container abplatform-airflow-1  Started
+
+$ make backfill START=2026-11-16 END=2026-11-26
+$ airflow backfill create --dag-id abplatform_daily --from-date 2026-11-17T02:00:00+00:00 --to-date 2026-11-27T02:00:00+00:00 --reprocess-behavior completed --max-active-runs 1
+backfill: 11 run(s) created for 2026-11-16..2026-11-26
+  2026-11-16  scheduled  success    24.5 s  {'guardrail_checks': 'failed'}
+  2026-11-17  backfill   success    21.3 s  {'guardrail_checks': 'failed'}
+  2026-11-18  backfill   success    16.0 s  {'guardrail_checks': 'failed'}
+  2026-11-19  backfill   success    15.2 s  {'guardrail_checks': 'failed'}
+  2026-11-20  backfill   success    17.8 s  {'guardrail_checks': 'failed'}
+  2026-11-21  backfill   success    17.1 s  {'guardrail_checks': 'failed'}
+  2026-11-22  backfill   success    16.9 s  {'guardrail_checks': 'failed'}
+  2026-11-23  backfill   success    17.1 s  {'guardrail_checks': 'failed'}
+  2026-11-24  backfill   success    17.8 s  {'guardrail_checks': 'failed'}
+  2026-11-25  backfill   success    19.1 s  {'guardrail_checks': 'failed'}
+  2026-11-26  backfill   success    20.0 s  {'guardrail_checks': 'failed'}
+  11/11 daily runs succeeded; waited 188.3 s
+
+$ python -m simulator ... --arrived-from 2026-11-27T02:00:00Z --first-offset 1000000000   # the rest arrives
+simulated 90000 users, seed 20261204: 178411 exposures, 3788964 metric events (2.0s); output parquet in 3.1s; ground truth: data/runs/airflow-pipeline/ground_truth.json
+
+$ python -m pipeline stale
+2 stale date(s)
+2026-11-25  recorded cfd50a236b87  now 932e9fd79ef2
+2026-11-26  recorded adcadc44abd4  now 3047b973a736
+
+$ days 12-14 close: DAG days 2026-11-16..2026-11-29; trigger abplatform_late_data once
+ Container abplatform-airflow-1  Recreate
+ Container abplatform-airflow-1  Recreated
+ Container abplatform-airflow-1  Starting
+ Container abplatform-airflow-1  Started
+  late-data run: manual__2026-12-14T06:03:33.909371+00:00
+  late-data run: success
+  2026-11-25  late_data  success    19.2 s  {'guardrail_checks': 'failed'}
+  2026-11-26  late_data  success    21.1 s  {'guardrail_checks': 'failed'}
+  2026-11-27  scheduled  success    21.4 s  {'guardrail_checks': 'failed'}
+  2026-11-28  scheduled  success    22.4 s  {'guardrail_checks': 'failed'}
+  2026-11-29  scheduled  success    21.1 s  {'guardrail_checks': 'failed'}
+  5/5 daily runs succeeded; waited 109.8 s
+
+$ python -m pipeline stale
+0 stale date(s)
+
+$ python -m pipeline compare --date 2026-11-29   # pipeline vs python -m analysis --engine sql, full data
+analysis 2026-11-29: 3 experiments, 686 suffstats rows, 686 results rows -> data/runs/airflow-pipeline/cli/date=2026-11-29 (engine sql: sql 4.5s, stats 0.33s)
+suffstats.parquet: 686 rows; pipeline and CLI files identical (25229 bytes)
+results.parquet: 686 rows; pipeline and CLI files identical (71956 bytes)
+summary.json: differs only in ['sql_seconds', 'stage_seconds', 'stats_seconds'] (timings)
+OK
+
+$ make backfill START=2026-11-29 END=2026-11-29   # a re-run: same bytes, same rows apart from computed_at
+$ airflow backfill create --dag-id abplatform_daily --from-date 2026-11-30T02:00:00+00:00 --to-date 2026-11-30T02:00:00+00:00 --reprocess-behavior completed --max-active-runs 1
+backfill: 1 run(s) created for 2026-11-29..2026-11-29
+  2026-11-29  backfill   success    24.3 s  {'guardrail_checks': 'failed'}
+  1/1 daily runs succeeded; waited 25.1 s
+results.parquet sha256 cdc4be87feb888b1 -> cdc4be87feb888b1: identical
+results rows (all columns but computed_at) md5 386b04c9001e9eb2 -> 386b04c9001e9eb2: identical
+
+$ SELECT trigger, status, count(*) FROM pipeline_runs GROUP BY 1, 2
+  trigger  | status  | runs | dates | avg_s 
+-----------+---------+------+-------+-------
+ scheduled | success |    4 |     4 |  20.1
+ backfill  | success |   11 |    11 |  17.0
+ late_data | success |    2 |     2 |  18.9
+(3 rows)
+
+
+$ alerts received by the webhook stub (docs/results/v2/airflow-pipeline/alerts.jsonl)
+ 17 x warn  guardrail failed
+
+pipeline demo: 432 s
