@@ -1,0 +1,69 @@
+# produced by: deploy/docker/airflow.Dockerfile built twice, on the slim base (abplatform/airflow:dev, make images) and with its FROM line switched to the full base (abplatform/airflow:full-base); docker image ls/inspect; trivy (TRIVY_ARGS of the Makefile, --ignorefile /dev/null)
+# date: 2026-12-14T07:50:18Z  commit: 67bd937-dirty (phase 14 tree)  Version: 0.77.0
+# purpose: why the Airflow image uses the slim base (D75, D51)
+
+$ sed "s#apache/airflow:slim-#apache/airflow:#" deploy/docker/airflow.Dockerfile | docker build -q -f - -t abplatform/airflow:full-base .
+sha256:9a6a60274a1866be24b5f198a00b51b9df31eaf01a0a00654031737f324e64f1
+build exit 0
+
+abplatform/airflow:dev  1.85GB  content bytes 425930204
+abplatform/airflow:full-base  3.56GB  content bytes 730803127
+
+$ trivy image --severity HIGH,CRITICAL --ignore-unfixed --no-progress --ignorefile /dev/null abplatform/airflow:dev
+Python (python-pkg)
+===================
+Total: 1 (HIGH: 1, CRITICAL: 0)
+
+┌────────────┬────────────────┬──────────┬────────┬───────────────────┬───────────────┬────────────────────────────────────────────────────────┐
+│  Library   │ Vulnerability  │ Severity │ Status │ Installed Version │ Fixed Version │                         Title                          │
+├────────────┼────────────────┼──────────┼────────┼───────────────────┼───────────────┼────────────────────────────────────────────────────────┤
+│ setuptools │ CVE-2025-47273 │ HIGH     │ fixed  │ 70.3.0            │ 78.1.1        │ setuptools: Path Traversal Vulnerability in setuptools │
+│            │                │          │        │                   │               │ PackageIndex                                           │
+│            │                │          │        │                   │               │ https://avd.aquasec.com/nvd/cve-2025-47273             │
+└────────────┴────────────────┴──────────┴────────┴───────────────────┴───────────────┴────────────────────────────────────────────────────────┘
+
+$ trivy image --severity HIGH,CRITICAL --ignore-unfixed --no-progress --ignorefile /dev/null abplatform/airflow:full-base
+Java (jar)
+==========
+Total: 6 (HIGH: 6, CRITICAL: 0)
+
+┌────────────────────────────────────────────────────────────┬─────────────────┬──────────┬────────┬───────────────────┬─────────────────────────┬──────────────────────────────────────────────────────────────┐
+│                          Library                           │  Vulnerability  │ Severity │ Status │ Installed Version │      Fixed Version      │                            Title                             │
+├────────────────────────────────────────────────────────────┼─────────────────┼──────────┼────────┼───────────────────┼─────────────────────────┼──────────────────────────────────────────────────────────────┤
+│ com.fasterxml.jackson.core:jackson-core (ray_dist.jar)     │ CVE-2026-89407  │ HIGH     │ fixed  │ 2.18.8            │ 2.18.11, 2.21.7, 2.22.3 │ com.fasterxml.jackson/jackson-core:                          │
+│                                                            │                 │          │        │                   │                         │ tools.jackson.core/jackson-core: Jackson-core: Denial of     │
+│                                                            │                 │          │        │                   │                         │ Service via regular expression backtracking                  │
+│                                                            │                 │          │        │                   │                         │ https://avd.aquasec.com/nvd/cve-2026-89407                   │
+│                                                            ├─────────────────┤          │        │                   ├─────────────────────────┼──────────────────────────────────────────────────────────────┤
+│                                                            │ CVE-2026-89425  │          │        │                   │ 2.21.7, 2.22.3, 2.18.11 │ com.fasterxml.jackson.core/jackson-core: Jackson-core:       │
+│                                                            │                 │          │        │                   │                         │ Denial of Service via unbounded StringBuilder growth during  │
+│                                                            │                 │          │        │                   │                         │ malformed token...                                           │
+│                                                            │                 │          │        │                   │                         │ https://avd.aquasec.com/nvd/cve-2026-89425                   │
+├────────────────────────────────────────────────────────────┼─────────────────┤          │        │                   ├─────────────────────────┼──────────────────────────────────────────────────────────────┤
+│ com.fasterxml.jackson.core:jackson-databind (ray_dist.jar) │ CVE-2026-68497  │          │        │                   │ 2.18.10, 2.21.6, 2.22.2 │ com.fasterxml.jackson.core/jackson-databind:                 │
+│                                                            │                 │          │        │                   │                         │ tools.jackson.core/jackson-databind: jackson-databind: CPU   │
+│                                                            │                 │          │        │                   │                         │ Denial of Service via unbounded numeric parsing              │
+│                                                            │                 │          │        │                   │                         │ https://avd.aquasec.com/nvd/cve-2026-68497                   │
+│                                                            ├─────────────────┤          │        │                   ├─────────────────────────┼──────────────────────────────────────────────────────────────┤
+│                                                            │ CVE-2026-91776  │          │        │                   │ 2.18.11, 2.21.7, 2.22.3 │ jackson-databind: com.fasterxml.jackson/jackson-core:        │
+│                                                            │                 │          │        │                   │                         │ jackson-databind: Denial of Service via unbounded cache      │
+│                                                            │                 │          │        │                   │                         │ growth in TypeDeserializerBase...                            │
+│                                                            │                 │          │        │                   │                         │ https://avd.aquasec.com/nvd/cve-2026-91776                   │
+│                                                            ├─────────────────┤          │        │                   ├─────────────────────────┼──────────────────────────────────────────────────────────────┤
+│                                                            │ CVE-2026-91777  │          │        │                   │ 2.21.7, 2.18.11, 2.22.3 │ com.fasterxml.jackson.core/jackson-databind:                 │
+│                                                            │                 │          │        │                   │                         │ tools.jackson.core:jackson-databind: Jackson-databind:       │
+│                                                            │                 │          │        │                   │                         │ Denial of Service via quadratic forward-reference completion │
+│                                                            │                 │          │        │                   │                         │ https://avd.aquasec.com/nvd/cve-2026-91777                   │
+├────────────────────────────────────────────────────────────┼─────────────────┤          │        ├───────────────────┼─────────────────────────┼──────────────────────────────────────────────────────────────┤
+│ com.google.guava:guava (ray_dist.jar)                      │ CVE-2026-102554 │          │        │ 32.0.1-jre        │ 33.7.2-android          │ com.google.guava/guava: Google Guava: Denial of Service via  │
+Python (python-pkg)
+===================
+Total: 1 (HIGH: 1, CRITICAL: 0)
+
+┌────────────┬────────────────┬──────────┬────────┬───────────────────┬───────────────┬────────────────────────────────────────────────────────┐
+│  Library   │ Vulnerability  │ Severity │ Status │ Installed Version │ Fixed Version │                         Title                          │
+├────────────┼────────────────┼──────────┼────────┼───────────────────┼───────────────┼────────────────────────────────────────────────────────┤
+│ setuptools │ CVE-2025-47273 │ HIGH     │ fixed  │ 70.3.0            │ 78.1.1        │ setuptools: Path Traversal Vulnerability in setuptools │
+│            │                │          │        │                   │               │ PackageIndex                                           │
+│            │                │          │        │                   │               │ https://avd.aquasec.com/nvd/cve-2025-47273             │
+└────────────┴────────────────┴──────────┴────────┴───────────────────┴───────────────┴────────────────────────────────────────────────────────┘

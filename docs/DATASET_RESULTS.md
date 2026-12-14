@@ -26,9 +26,9 @@ Three public A/B tests run through the platform: Hillstrom's e-mail campaign, Co
 
 ## 2. The pipeline reproduces the pandas reference
 
-Command: `make datasets-check`. For full Criteo, add `NAMES=criteo_uplift ANALYSIS_FLAGS="--shuffle-partitions 64" ABP_SPARK_DRIVER_MEMORY=8g`.
+Command: `make datasets-check`. For full Criteo, add `NAMES=criteo_uplift`. (The numbers below were measured in phase 11 with the v1 Spark engine; since phase 14 the same check runs on the SQL engine and writes to `docs/results/v2/datasets/`.)
 
-Each run goes adapter → `bin/replay -mode parquet` → Spark analysis job. The job's final-day `results.parquet` is then compared field by field with `reference_<name>.json`, which `datasets/reference.py` computes from the raw CSV with pandas and scipy. The reference uses `scipy.stats.ttest_ind(equal_var=False)` for means, the per-unit delta method for ratios, and the delta method for relative lifts.
+Each run goes adapter → `bin/replay -mode parquet` → analysis job (v1: Spark; now the DuckDB SQL engine). The job's final-day `results.parquet` is then compared field by field with `reference_<name>.json`, which `datasets/reference.py` computes from the raw CSV with pandas and scipy. The reference uses `scipy.stats.ttest_ind(equal_var=False)` for means, the per-unit delta method for ratios, and the delta method for relative lifts.
 
 | Run | Fields within tolerance | File |
 |---|---|---|

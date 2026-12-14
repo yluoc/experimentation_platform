@@ -1,0 +1,53 @@
+# produced by: gh run view <id> --json jobs (job durations of the last v1 runs on GitHub Actions, commit 67bd937)
+# date fetched: 2026-12-14T08:04:03Z
+
+$ gh run view 47716876720 --json name,headSha,conclusion,jobs
+ci 67bd937 success run 2026-12-06T23:33:04Z -> 2026-12-06T23:47:16Z
+  integration	success	775s
+  lint-test	success	849s
+  proto-breaking	skipped	-1s
+  steps of the longest job:
+    Set up job	2s
+    Run actions/checkout@v4	3s
+    Run actions/setup-go@v5	15s
+    Run astral-sh/setup-uv@v6	2s
+    Run actions/setup-node@v4	2s
+    Run actions/setup-java@v4	0s
+    Run azure/setup-helm@v4	2s
+    Install Go tools	218s
+    Install Python and dashboard deps	23s
+    Generated code is up to date	1s
+    Golden vectors are reproducible	2s
+    Lint and unit tests (Go, Python, TypeScript)	522s
+    Helm chart	0s
+    Post Run actions/setup-java@v4	0s
+    Post Run actions/setup-node@v4	0s
+    Post Run astral-sh/setup-uv@v6	2s
+    Post Run actions/setup-go@v5	49s
+    Post Run actions/checkout@v4	1s
+    Complete job	0s
+
+$ gh run view 47716876707 --json name,headSha,conclusion,jobs
+images 67bd937 success run 2026-12-06T23:33:04Z -> 2026-12-06T23:44:03Z
+  build-push (pipeline, deploy/docker/pipeline.Dockerfile, os)	success	480s
+  build-push (sink, deploy/docker/go.Dockerfile, sink, os,library)	success	204s
+  build-push (resultsapi, deploy/docker/go.Dockerfile, resultsapi, os,library)	success	175s
+  build-push (assignment, deploy/docker/go.Dockerfile, assignment, os,library)	success	188s
+  k3d-smoke	success	172s
+  steps of the longest job:
+    Set up job	4s
+    Run actions/checkout@v4	2s
+    Free runner disk space (pipeline image)	74s
+    Run docker/setup-buildx-action@v3	12s
+    Build (loaded locally, pushed only after the scan)	218s
+    Trivy scan (fixable HIGH/CRITICAL fail the build)	61s
+    Trivy report of the libraries not gated (pipeline image)	76s
+    Run docker/login-action@v3	0s
+    Push	9s
+    Post Run docker/login-action@v3	0s
+    Post Trivy report of the libraries not gated (pipeline image)	0s
+    Post Trivy scan (fixable HIGH/CRITICAL fail the build)	1s
+    Post Build (loaded locally, pushed only after the scan)	1s
+    Post Run docker/setup-buildx-action@v3	19s
+    Post Run actions/checkout@v4	0s
+    Complete job	0s

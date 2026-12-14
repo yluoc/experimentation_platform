@@ -153,3 +153,57 @@ The Kaggle token was used only through the environment (loaded from the gitignor
 | Real-data checks | Clopper–Pearson against `scipy.stats.binomtest`, the Welch helper against `ttest_ind`, and a smoke run of the placebo and semi-synthetic code on the fixture (`test_realchecks.py`). |
 | Imported experiments | Store test: update, ramp, start, stop and delete all refused with 409 and nothing changed. Register tests against Postgres: idempotent, refuses to overwrite a native experiment, and the Postgres registry carries the metric lists. Dashboard tests for the "CUPED not applicable" note and the labels. |
 | Mistakes caught by testing | `realchecks` was not wired into the CLI, and its JSON writer failed on numpy integers. Full Criteo ran out of the Spark driver's 4 GB heap (now configurable; 8 GB used). The demo image was missing `xxhash`. Both Dockerfiles lacked the go.mod files of `guardrails/` (since phase 10) and `replay/`, which `go.work` lists. A shell variable `NAME` collided with WSL's hostname variable. A paced replay's 17 s event-time gap tripped the sink's 15 s idle exit and lost the data after it (`SINK_IDLE` now configurable). A simulator assertion required the raw metric list to equal the simulator's five (now a prefix check). |
+
+## v2 phases 1 and 12: re-scope and the SQL analysis engine
+
+Written by Claude Code:
+- the v2 plan: `docs/PLAN_V2.md`, the `CLAUDE.md` update and D70–D75;
+- `analysis/sql/00–05_*.sql`, `analysis/sqlengine.py`, `analysis/parity.py` and `analysis/bench.py`;
+- the CLI's `--engine` switch, and the `ENGINE` switch in the dataset scripts;
+- the tests and the decision entries D76–D77.
+
+The human chose among the open questions of the plan (D74, D75 and the phase scope); the code followed those choices.
+
+| Artifact | How it was verified |
+|---|---|
+| "Before" numbers | Measured, not copied: `docs/results/v2/before/` (images, Trivy, `make test`, `make demo`) at HEAD `67bd937`, from `measure_before.sh`. The phase 7 image size and CVE count were found to be stale (2.1 GB and 83 now), and the full-Criteo Spark runtime quoted in PROGRESS had no raw file. |
+| SQL stages | `analysis/tests/test_sql_stages.py`: each stage on hand-written Parquet with hand-computed answers. They cover dedupe (the copy ingested first is kept), partition pruning, `late/` and `.tmp` ignored, a first-exposure tie, the exit day, change-day rows, and suffstats per day. The scorecard's Welch statistic and p-value were checked against `scipy.stats.ttest_ind_from_stats`, and its delta method against `analysis.stats.ratio`. |
+| Same answers as the Spark path | `analysis/tests/test_sql_parity.py` runs both engines on the same Parquet: the hand dataset (two dates), simulator output with faults and with a 72 h outage, the three dataset fixtures, and empty input. Every results column and every SQL suffstats sum is compared at the D74 tolerances; the largest difference is 1.7e-12 relative ([parity.txt](results/v2/parity.txt)). The hand-computed assertions of `test_jobs.py` now run on both engines. |
+| Real data | `ENGINE=sql make datasets-check` against the independent pandas reference: 187/187 fields on Hillstrom, Cookie Cats, Criteo 5% and full Criteo. `ENGINE=sql make datasets-kafka`: Kafka mode equals direct mode, 3,744/3,744 floats bit-identical ([v2/datasets/](results/v2/datasets/)). |
+| Determinism | The same run with 1 thread and with 24 threads gives identical rows (`test_sql_engine_is_deterministic`). |
+| Mistakes caught | The first draft of the scorecard put a window function inside an aggregate and referenced a table that did not exist (rewritten as a separate `srm` table before the first run). The outage fixture first kept events that arrived after a 24 h outage within the 48 h lateness window, so the "empty day" was not empty; the test's own assertion caught it (outage now 72 h). The determinism test failed about one run in three: the SRM χ² summed three per-variant floats with an unordered `sum`, so the last bit of the p-value depended on DuckDB's threads. The sum is now ordered by variant, and the test repeats each run five times. |
+
+## v2 phase 13: Airflow replaces Dagster
+
+Written by Claude Code:
+- the `pipeline/` package: steps, run bookkeeping, `pipeline_runs` access, DAG helpers and CLI;
+- the quality checks and the simulator's drift file, ported from Spark to DuckDB;
+- the two DAGs, the Airflow image, the compose service and the start script;
+- the backfill and demo scripts, migration 0006, the tests and D78.
+
+The modules moved from `orchestration/` (quality, trust, fingerprint, registry, alerts, webhook) were moved with `git mv` and kept their tests. The human chose to run Airflow from its own image (D75) and to restore a minimal simulator config for the demo.
+
+| Artifact | How it was verified |
+|---|---|
+| Steps = the analysis CLI | `pipeline/tests/test_steps.py` runs the steps one by one and `python -m analysis --engine sql` on the same data. `suffstats.parquet` and `results.parquet` are compared byte for byte, and `summary.json` may differ only in timings. A second run of the same day is byte-identical, and the Postgres rows are identical apart from `computed_at`. |
+| Airflow behaviour | Each claim in D78 about Airflow 3.4.1 was checked in the image before the code relied on it: which logical date and data interval a scheduled, backfill, manual or `dag.test()` run gets; that backfill runs wait while the DAG is paused; that backfill runs are not limited by `max_active_runs`; that `dag.test()` runs failure callbacks; that no task runs before the start date. The DAG tests (DagBag) pin the task graph, trigger rules, callbacks and schedule. The integration test (`airflow/tests/test_integration.py`) runs two days, adds a late file, and checks that the late DAG re-runs both days and that only the expected as-of rows change. |
+| Real scheduler path | `make pipeline-demo`: backfill, catchup, the late-data DAG and its triggered runs, and a repeat backfill with a byte-identity check ([v2/airflow-pipeline/](results/v2/airflow-pipeline/)). |
+| Mistakes caught by testing | The first `dag.test()` runs "succeeded" with zero tasks, because the test dates were before the DAG's start date; the test now asserts every task's state. Reading result files with DuckDB auto-detected `date=` as a hive partition and added a column, which made rows from different run dates look different. Concurrent loads (a backfill run next to a scheduled run, which Airflow allows) failed with duplicate keys in 12 of 18 attempts; loads now take an advisory lock. `make pipeline-demo` found the first configured day "succeeded" with no tasks. With a 26 h data interval, Airflow sets the logical date to the interval start, which fell before the DAG's start date, and creates no task instances for such a run. The schedule now has no data interval, a DAG test asserts that the first logical date is not before the start date, and the wait script fails a run with zero tasks. The demo also found two other problems. Its wait could end between two catchup runs; it now waits for the last day. And Spark (the v1 path) could not read the DuckDB-written drift file because of dictionary pages for single-valued columns; the file is now written without dictionary encoding. |
+
+## v2 phase 14: removing PySpark and Dagster
+
+Written by Claude Code:
+- the golden files and `analysis/tests/test_sql_golden.py`, the port of `test_fastpath` and validation §6 to the SQL engine;
+- the removals and every edit that followed (analysis CLI, store, datasets and deploy scripts, Makefile, `pyproject.toml`/`uv.lock`, docs);
+- the slimmer images, `.trivyignore`, the Helm Airflow templates and setup Job, `deploy/k3d-airflow-check.sh`, the CI changes;
+- the before/after measurements, D79 and the updates to D46, D51 and D75.
+
+The phase prompt asked for golden files in place of the Spark parity tests; the human had decided earlier that `test_fastpath` compares with the SQL engine (PLAN_V2 open question 4) and that Airflow runs from its own image (D75).
+
+| Artifact | How it was verified |
+|---|---|
+| Golden files | Written by the v1 Spark engine itself, before `analysis/jobs/` was deleted, for the seven parity cases. The SQL engine passes them under the D74 tiers ([v2/parity-golden.txt](results/v2/parity-golden.txt)); a missing (experiment, variant, date) cell fails the test. |
+| Nothing else still needed Spark or Dagster | `rg -i 'spark|dagster|jre|jdk'` outside history docs; `make lint test`, `make test-integration`, `make test-airflow`; `uv.lock` relocked with numpy, scipy, duckdb and pandas unchanged. |
+| Images and scan | Sizes and Trivy output are in `results/v2/after/`. The one accepted finding (CVE-2025-47273, setuptools in pip's vendor list) was checked by listing pip's `_vendor` directory in the image: `setuptools/package_index.py` is not there. |
+| Helm | `make chart-check`, then `make k3d-up` on the upgraded phase 7 cluster and a DAG run triggered inside the scheduler pod ([v2/k3d.txt](results/v2/k3d.txt)). |
+| Mistakes caught by testing | k3d found three problems the compose runs had not. The first DAG run failed with a permission error: `/data/runs/pipeline` on the old volume belonged to the Dagster uid, so the results root moved to `/data/pipeline`. Switching the Airflow image to the slim base dropped `asyncpg`, and every Airflow pod crash-looped at start; the compose container was older, and the Airflow tests use SQLite, so neither had noticed. `test_postgres_metadata_drivers` now covers it. Last, re-importing a rebuilt `:dev` image never restarted the pods, so `k3d-up.sh` now puts each image's ID in the pod template. A first draft of before-after numbers for the full Airflow base had no raw file; it was re-measured into `after/airflow-base.txt` before being quoted. |
