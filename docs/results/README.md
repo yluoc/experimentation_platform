@@ -35,3 +35,6 @@ Raw output of every command whose numbers are quoted in the docs. Each file star
 | `v2/analysis-bench-sql.txt` | `make bench-analysis` since phase 14 (SQL engine only) | PROGRESS phase 14 |
 | `v2/validation/e2e.{txt,json}` | `make validate-kafka VAL_OUT=docs/results/v2/validation` (§6 with the SQL engine) | VALIDATION §6, PROGRESS phase 14 |
 | `v2/dashboard-e2e.txt` | `make dashboard-e2e` on the `make demo` database (scorecard numbers vs the `results` table, screenshots 09–14) | PROGRESS phase 15, DECISIONS D80 |
+| `v2/monitoring/monitoring-up.txt`, `v2/monitoring/k3d-demo.txt` | `make monitoring-up`; `make k3d-demo` (Hillstrom + Cookie Cats through the k3d cluster, then the DAG) | PROGRESS phase 16 |
+| `v2/grafana/panels.txt` | `python3 deploy/monitoring/check_panels.py --range 1h` (every Grafana query returns data) | PROGRESS phase 16 |
+| `v2/alerts/{drill.txt,timeline.txt,receiver-alerts.jsonl,prometheus-alerts-firing.json}` | `make alert-drill` (PipelineRunFailed fired on purpose and resolved: payloads and timing) | PROGRESS phase 16, DESIGN §18, runbooks |

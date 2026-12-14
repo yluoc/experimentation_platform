@@ -1,0 +1,17 @@
+# python3 deploy/monitoring/check_panels.py --range 1h   (every query of deploy/helm/abplatform/files/grafana-dashboard.json over the last hour)
+# date: 2026-12-14T10:19:30Z; k3d after make k3d-demo (replay at ~09:41Z) and make alert-drill (10:11-10:18Z)
+OK   'Events into Kafka (records/s)' [A] 2 series: 0 {'redpanda_topic': 'exposures.v1'}, 0 {'redpanda_topic': 'metrics.v1'}
+OK   'Sink consumer lag (records)' [A] 1 series: 0 {}
+OK   'Sink consumer lag (records)' [B] 1 series: 0
+OK   'Sink rows written to Parquet (rows/s)' [A] 1 series: 0
+OK   'Sink rows written to Parquet (rows/s)' [B] 1 series: 0
+OK   'Sink dead letters and late events (per 10 min)' [A] 1 series: 0
+OK   'Sink dead letters and late events (per 10 min)' [B] 1 series: 0
+OK   'Sink dead letters and late events (per 10 min)' [C] 1 series: 0
+OK   'HTTP requests (req/s) by service' [A] 2 series: 0.26832731 {'service': 'assignment'}, 0.26832731 {'service': 'resultsapi'}
+OK   'HTTP latency p99 by service' [A] 2 series: 0.000495 {'service': 'assignment'}, 0.000495 {'service': 'resultsapi'}
+OK   'Results age by experiment (since the newest successful run that wrote them)' [A] 5 series: 115.631511 {'experiment': 'checkout_copy', 'status': 'stopped'}, 115.631511 {'experiment': 'cookie_cats', 'status': 'stopped'}, 115.631511 {'experiment': 'hillstrom', 'status': 'stopped'}
+OK   'Newest pipeline run' [A] 1 series: 1
+OK   'Newest pipeline run finished' [A] 1 series: 115.640511
+OK   'Pipeline runs by status' [A] 3 series: 2 {'status': 'failed'}, 0 {'status': 'running'}, 7 {'status': 'success'}
+0 queries without data in the last 1h

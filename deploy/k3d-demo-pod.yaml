@@ -1,0 +1,33 @@
+# The work pod of `make k3d-demo` (deploy/k3d-demo.sh): the pipeline image with
+# the release's database URL and brokers, and an emptyDir for the raw datasets
+# and the adapted event files. Deleted and recreated by each demo run.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: abp-k3d-demo
+  labels: { app.kubernetes.io/name: k3d-demo }
+spec:
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532 }
+  containers:
+    - name: work
+      image: abplatform/pipeline:dev
+      imagePullPolicy: IfNotPresent
+      command: [sleep, infinity]
+      env:
+        - name: PGPASSWORD
+          valueFrom: { secretKeyRef: { name: abp-postgres, key: password } }
+        - { name: ABP_DATABASE_URL, value: "postgres://abp:$(PGPASSWORD)@abp-postgres:5432/abplatform" }
+        - { name: BROKERS, value: "abp-redpanda:9092" }
+        - { name: ABP_RAW_DIR, value: /work/raw }
+        - { name: RUN, value: /work/run }
+      resources:
+        requests: { cpu: 100m, memory: 256Mi }
+        limits: { cpu: "2", memory: 2Gi }
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+      volumeMounts:
+        - { name: work, mountPath: /work }
+  volumes:
+    - { name: work, emptyDir: {} }

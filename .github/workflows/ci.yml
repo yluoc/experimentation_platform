@@ -60,6 +60,9 @@ jobs:
       - name: Helm chart
         run: make chart-check
 
+      - name: Alert rules (promtool check + unit tests)
+        run: make rules-check
+
   proto-breaking:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

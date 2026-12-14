@@ -361,7 +361,7 @@ make demo (docker compose)                 make k3d-up (Helm chart deploy/helm/a
 - **Images** (`deploy/docker/`): the Go services on distroless/static as uid 65532, with the results API carrying the built dashboard; a Python `pipeline` tools image for the simulator, the dataset steps, the analysis CLI and migrations, and the `airflow` image for the DAGs (D46, D75, D79).
 - **Data path:** SDKs or a replay (`make demo`: the real datasets, `deploy/demo-pipeline.sh`) → Kafka → sink → Parquet volume → Airflow DAG (SQL + stats) → Postgres → results API → dashboard (D45, D47). The Kubernetes chart runs the same services but loads no demo data (D68).
 - **Start-up order** without hooks: init containers wait for the newest migration or for the topics (D48).
-- **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50).
+- **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50). Since phase 16 the chart can also ship PodMonitors, a PrometheusRule and a Grafana dashboard for kube-prometheus-stack (§18).
 - **CI** (`.github/workflows/`): `ci.yml` on every push/PR, `images.yml` on main (build, Trivy, push, k3d smoke test), `nightly.yml` (A/A calibration gate) (D49, D51).
 
 
@@ -475,3 +475,29 @@ analysis (SQL + stats) → results; python -m datasets check (vs reference) / co
 - **Intent to treat** on Criteo: `treatment` is eligibility for ads; `exposure` (an ad was shown) stays a unit attribute and is not analysed.
 - **Checks** (`docs/DATASET_RESULTS.md`): pipeline = reference on every dataset and metric (`make datasets-check`). Kafka mode = direct mode (`make datasets-kafka`). Placebo A/A false-positive rates, semi-synthetic lift recovery and delta vs bootstrap (`make datasets-realchecks`, D65). Replay and sink throughput (`make datasets-replay-bench`).
 - **CI** uses ~1,000-row fixtures in `datasets/fixtures/`: Hillstrom a real sample, the others synthetic (D64).
+
+
+## 18. Monitoring and SLOs (phase 16)
+
+```
+namespace monitoring (make monitoring-up)          namespace abplatform (chart, metrics.* flags)
+  kube-prometheus-stack 96.2.1                        PodMonitors: assignment :8090, resultsapi :8091,
+    Prometheus  ◄──────── scrapes ──────────────────               sink :9102, redpanda :9644/public_metrics
+    Alertmanager ──► alert-receiver (pipeline/webhook.py)  PrometheusRule abp-alerts (files/alerts.yaml)
+    Grafana ◄──── sidecar loads ─────────────────────  ConfigMap abp-grafana-dashboard (files/grafana-dashboard.json)
+```
+
+- **Separate install.** kube-prometheus-stack is pinned and configured in `deploy/monitoring/`, not as a dependency of the app chart. The app chart only ships monitoring objects, behind `metrics.serviceMonitor.enabled`, `metrics.prometheusRule.enabled` and `metrics.grafanaDashboard.enabled`, all off by default. With them off, the pod scrape annotations from phase 7 are unchanged (D81).
+- **PodMonitors, not ServiceMonitors:** the sink has no Service. Using PodMonitors for every component keeps one pattern, and scrapes each pod directly rather than through a load-balanced Service.
+- **Not scraped:** Airflow 3.4 has no Prometheus endpoint (StatsD/OpenTelemetry only), and the guardrails job isn't in the chart. Pipeline health comes from `pipeline_runs` instead: the results API exports `abp_results_latest_run_timestamp_seconds{experiment,status}`, `abp_pipeline_last_run_success`, `abp_pipeline_last_run_timestamp_seconds` and `abp_pipeline_runs{status}`, computed with one query per scrape.
+- **Alerts:** four alerts, each with a runbook ([`docs/runbooks/`](runbooks/README.md)), unit-tested with `promtool test rules` (`make rules-check`, in CI).
+
+### SLOs
+
+| SLO | Target | How it is measured | Alert |
+|---|---|---|---|
+| Results freshness | Results for day D are available by **06:00 UTC on D+1** (the daily run fires at 02:00 UTC) | `pipeline_runs.finished_at` of the successful run for `run_date` D, minus D+1 00:00 UTC. In Prometheus: `abp_results_latest_run_timestamp_seconds` per running experiment, and `abp_pipeline_last_run_success` | `PipelineRunFailed` (the run failed, so day D will miss 06:00); `ResultsStale` (> 26 h since the last successful run that wrote a running experiment's results) |
+| Config propagation | **p99 < 100 ms** from an admin change (POST `/ramp`) to the SDK installing the new snapshot | `make bench`: `TestPropagationLatency`, 100 publishes against the compose stack, measured in the test (phase 1: p99 15.8 ms, [`docs/results/phase1-bench.txt`](results/phase1-bench.txt)) | None: the assignment service exports no config metrics (D50), so propagation isn't measured in production. That would need an SDK-side "snapshot installed" timestamp exported by clients |
+
+The freshness SLO has no dedicated alert at 06:00. `PipelineRunFailed` fires within one scrape and rule evaluation of the failure (measured: [`docs/results/v2/alerts/`](results/v2/alerts/)). A run that never starts (scheduler down, DAG paused) is only caught by `ResultsStale`, 26 hours later. Closing that gap needs Airflow's scheduler heartbeat in Prometheus (e.g. its OpenTelemetry metrics through a collector), which is listed in PROGRESS as a follow-up.
+

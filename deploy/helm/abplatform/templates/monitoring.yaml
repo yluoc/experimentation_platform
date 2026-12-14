@@ -1,0 +1,52 @@
+{{- /*
+Phase 16: scraping, alert rules and the Grafana dashboard for the
+prometheus-operator stack in deploy/monitoring/ (kube-prometheus-stack). Off by
+default; `make monitoring-up` turns them on. The pods' prometheus.io/* scrape
+annotations stay, for a Prometheus without the operator.
+Airflow is not scraped: 3.4 exports StatsD or OpenTelemetry metrics, not a
+Prometheus endpoint (docs/runbooks/README.md).
+*/ -}}
+{{- if .Values.metrics.serviceMonitor.enabled }}
+{{- range $c := list
+  (dict "name" "assignment" "port" "http" "path" "/metrics")
+  (dict "name" "resultsapi" "port" "http" "path" "/metrics")
+  (dict "name" "sink" "port" "metrics" "path" "/metrics")
+  (dict "name" "redpanda" "port" "admin" "path" "/public_metrics") }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $.Release.Name }}-{{ $c.name }}
+  labels: {{- include "abp.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "abp.selector" (dict "root" $ "name" $c.name) | nindent 6 }}
+  podMetricsEndpoints:
+    - port: {{ $c.port }}
+      path: {{ $c.path }}
+      interval: {{ $.Values.metrics.serviceMonitor.interval }}
+{{- end }}
+{{- end }}
+{{- if .Values.metrics.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-alerts
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  {{- .Files.Get "files/alerts.yaml" | fromYaml | toYaml | nindent 2 }}
+{{- end }}
+{{- if .Values.metrics.grafanaDashboard.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-grafana-dashboard
+  labels:
+    {{- include "abp.labels" . | nindent 4 }}
+    grafana_dashboard: "1"   # picked up by the Grafana dashboard sidecar
+data:
+  abplatform.json: |-
+    {{- .Files.Get "files/grafana-dashboard.json" | nindent 4 }}
+{{- end }}

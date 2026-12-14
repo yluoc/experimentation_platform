@@ -1,0 +1,109 @@
+# promtool test rules (make rules-check): every alert in
+# deploy/helm/abplatform/files/alerts.yaml, firing and not firing.
+rule_files:
+  - ../../helm/abplatform/files/alerts.yaml
+evaluation_interval: 1m
+
+tests:
+  # Lag: the broker's high watermark minus the sink group's committed offset.
+  - interval: 1m
+    input_series:
+      - series: 'redpanda_kafka_max_offset{redpanda_topic="exposures.v1",redpanda_partition="0"}'
+        values: '1000+2000x30'        # 2,000 new records a minute
+      - series: 'redpanda_kafka_max_offset{redpanda_topic="metrics.v1",redpanda_partition="0"}'
+        values: '0x30'
+      - series: 'redpanda_kafka_max_offset{redpanda_topic="deadletter.v1",redpanda_partition="0"}'
+        values: '99999x30'            # other topics do not count
+      - series: 'redpanda_kafka_consumer_group_committed_offset{redpanda_group="abp-sink",redpanda_topic="exposures.v1",redpanda_partition="0"}'
+        values: '1000x30'             # the sink is stopped
+      - series: 'redpanda_kafka_consumer_group_committed_offset{redpanda_group="other",redpanda_topic="exposures.v1",redpanda_partition="0"}'
+        values: '0x30'                # other groups do not count
+    promql_expr_test:
+      - expr: abp:sink_consumer_lag:sum
+        eval_time: 10m
+        exp_samples:
+          - labels: 'abp:sink_consumer_lag:sum'
+            value: 20000
+    alert_rule_test:
+      - alertname: SinkConsumerLagGrowing
+        eval_time: 8m                 # lag 16,000 but not yet 15 minutes old
+        exp_alerts: []
+      - alertname: SinkConsumerLagGrowing
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels: { severity: warning, team: abplatform }
+            exp_annotations:
+              summary: "Sink is not draining Kafka: 40k records behind"
+              description: "The sink's consumer group is more than 10,000 records behind and has not caught up for 15 minutes. New events are not reaching Parquet, so tomorrow's analysis will miss them."
+              runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/sink-consumer-lag.md
+
+  # A sink that is catching up: lag high but falling -> no alert.
+  - interval: 1m
+    input_series:
+      - series: 'redpanda_kafka_max_offset{redpanda_topic="exposures.v1"}'
+        values: '100000x30'
+      - series: 'redpanda_kafka_consumer_group_committed_offset{redpanda_group="abp-sink",redpanda_topic="exposures.v1"}'
+        values: '0+3000x30'
+    alert_rule_test:
+      - alertname: SinkConsumerLagGrowing
+        eval_time: 25m
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'abp_sink_dead_lettered_total{instance="sink:9102"}'
+        values: '0x10 3x20'
+    alert_rule_test:
+      - alertname: SinkDeadLetters
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: SinkDeadLetters
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: { severity: warning, team: abplatform, instance: "sink:9102" }
+            exp_annotations:
+              summary: "Sink dead-lettered 3 records in 10 minutes"
+              description: "Records that could not be decoded were sent to deadletter.v1 instead of Parquet."
+              runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/sink-dead-letters.md
+
+  # Freshness: last successful run at t=0; only running experiments alert.
+  # (1-minute samples: sparser ones fall outside the 5-minute lookback and
+  # reset the alert's pending state.)
+  - interval: 1m
+    input_series:
+      - series: 'abp_results_latest_run_timestamp_seconds{experiment="feed",status="running"}'
+        values: '0x1700'
+      - series: 'abp_results_latest_run_timestamp_seconds{experiment="old",status="stopped"}'
+        values: '0x1700'
+    alert_rule_test:
+      - alertname: ResultsStale
+        eval_time: 26h5m              # stale, but not yet for 10 minutes
+        exp_alerts: []
+      - alertname: ResultsStale
+        eval_time: 26h20m
+        exp_alerts:
+          - exp_labels: { severity: warning, team: abplatform, experiment: feed, status: running }
+            exp_annotations:
+              summary: "Results of feed are 1d 2h 20m 0s old"
+              description: "No successful pipeline run has written results for this running experiment in 26 hours (daily run at 02:00 UTC plus slack)."
+              runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/results-stale.md
+
+  - interval: 1m
+    input_series:
+      - series: 'abp_pipeline_last_run_success'
+        values: '1x5 0x5 1x5'
+    alert_rule_test:
+      - alertname: PipelineRunFailed
+        eval_time: 3m
+        exp_alerts: []
+      - alertname: PipelineRunFailed
+        eval_time: 7m
+        exp_alerts:
+          - exp_labels: { severity: critical, team: abplatform }
+            exp_annotations:
+              summary: "The newest pipeline run failed"
+              description: "The newest finished abplatform_daily run is marked failed in pipeline_runs: a blocking check (freshness, schema) or a task error. Results for that date were not updated."
+              runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/pipeline-run-failed.md
+      - alertname: PipelineRunFailed
+        eval_time: 13m                # the next run succeeded
+        exp_alerts: []

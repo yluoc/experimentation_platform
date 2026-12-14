@@ -8,12 +8,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// WithMetrics serves Prometheus metrics at /metrics (Go runtime, process, and
-// request count and latency by method and status code) and h for every other
-// path. Each call uses its own registry, so tests can build several handlers.
-func WithMetrics(h http.Handler) http.Handler {
+// WithMetrics serves Prometheus metrics at /metrics (Go runtime, process,
+// request count and latency by method and status code, and any extra
+// collectors, e.g. a PipelineCollector) and h for every other path. Each call
+// uses its own registry, so tests can build several handlers.
+func WithMetrics(h http.Handler, extra ...prometheus.Collector) http.Handler {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	reg.MustRegister(extra...)
 	labels := prometheus.Labels{"service": "resultsapi"}
 	reqs := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "abp_http_requests_total", Help: "HTTP requests served.", ConstLabels: labels,

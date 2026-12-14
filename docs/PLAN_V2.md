@@ -153,6 +153,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 
 ### Phase 16: observability on k3d
 
+**Status: done** (2026-12-14). Results: [results/v2/alerts/](results/v2/alerts/), [results/v2/grafana/](results/v2/grafana/), [results/v2/monitoring/](results/v2/monitoring/); PROGRESS phase 16; D81.
+
 **Changes:**
 - **Monitoring stack:** `deploy/monitoring/` installs kube-prometheus-stack (pinned) in the `monitoring` namespace, with laptop-sized limits. It stays separate from the abplatform chart so it can move to its own repo.
 - **Scraping:** ServiceMonitors or PodMonitors behind `metrics.serviceMonitor.enabled`. The existing scrape annotations keep working when monitoring is off.

@@ -1,0 +1,73 @@
+# kube-prometheus-stack 96.2.1 (pinned in deploy/monitoring/up.sh) for a
+# single-node k3d cluster on a laptop (phase 16). Kept apart from the
+# abplatform chart so it can move to its own repo: the app chart only ships
+# PodMonitors, a PrometheusRule and a dashboard ConfigMap
+# (deploy/helm/abplatform/templates/monitoring.yaml).
+
+crds:
+  enabled: true
+
+# The Kubernetes mixin's rules and dashboards: k3s has no separate etcd,
+# scheduler, controller-manager or kube-proxy endpoints, so many of them would
+# fire or stay empty here. Only abplatform's own rules are loaded.
+defaultRules:
+  create: false
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+nodeExporter: { enabled: false }
+kubeStateMetrics: { enabled: false }
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+prometheus:
+  prometheusSpec:
+    # Select PodMonitors / PrometheusRules from every namespace and release
+    # (the abplatform chart's carry no kube-prometheus-stack labels).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 2d
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 1Gi }
+
+alertmanager:
+  config:
+    route:
+      receiver: webhook
+      group_by: [alertname]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4h
+      routes: []          # the chart's default sub-route sends Watchdog to "null"
+    receivers:
+      # The repo's webhook stub (pipeline/webhook.py) in the monitoring
+      # namespace (alert-receiver.yaml): appends every payload to a file.
+      - name: webhook
+        webhook_configs:
+          - url: http://alert-receiver.monitoring.svc:8765/
+            send_resolved: true
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 128Mi }
+
+grafana:
+  adminPassword: abp        # local cluster only
+  defaultDashboardsEnabled: false
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }

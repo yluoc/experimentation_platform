@@ -1,0 +1,28 @@
+{
+    "status": "success",
+    "data": {
+        "alerts": [
+            {
+                "labels": {
+                    "alertname": "PipelineRunFailed",
+                    "container": "resultsapi",
+                    "endpoint": "http",
+                    "instance": "10.42.0.158:8091",
+                    "job": "abplatform/abp-resultsapi",
+                    "namespace": "abplatform",
+                    "pod": "abp-resultsapi-c8776b949-2lj6h",
+                    "severity": "critical",
+                    "team": "abplatform"
+                },
+                "annotations": {
+                    "description": "The newest finished abplatform_daily run is marked failed in pipeline_runs: a blocking check (freshness, schema) or a task error. Results for that date were not updated.",
+                    "runbook_url": "https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/pipeline-run-failed.md",
+                    "summary": "The newest pipeline run failed"
+                },
+                "state": "firing",
+                "activeAt": "2026-12-14T10:15:02.735269439Z",
+                "value": "0e+00"
+            }
+        ]
+    }
+}

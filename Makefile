@@ -295,6 +295,31 @@ k3d-up: ## k3d cluster + Helm chart (deploy/helm/abplatform), no demo data; dash
 k3d-down: ## Delete the k3d cluster
 	k3d cluster delete abplatform
 
+.PHONY: monitoring-up
+monitoring-up: ## kube-prometheus-stack + alert receiver on the k3d cluster; switches on the chart's PodMonitors, rules and dashboard (needs `make k3d-up`)
+	deploy/monitoring/up.sh
+
+.PHONY: monitoring-down
+monitoring-down: ## Remove kube-prometheus-stack and the alert receiver; switch the chart's monitoring objects off
+	-helm upgrade abp deploy/helm/abplatform -n abplatform --reuse-values --set metrics.serviceMonitor.enabled=false --set metrics.prometheusRule.enabled=false --set metrics.grafanaDashboard.enabled=false
+	-kubectl -n monitoring delete -f deploy/monitoring/alert-receiver.yaml
+	-helm uninstall kps -n monitoring
+
+.PHONY: k3d-demo
+k3d-demo: ## Hillstrom + Cookie Cats replayed into the k3d cluster's Redpanda, then the Airflow DAG (needs `make k3d-up` and `make datasets`)
+	deploy/k3d-demo.sh
+
+.PHONY: alert-drill
+alert-drill: ## Fire PipelineRunFailed on purpose (a run for a day with no data), wait for the payload, resolve it -> docs/results/v2/alerts (needs make monitoring-up, make k3d-demo)
+	deploy/monitoring/alert-drill.sh
+
+PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.17.0
+
+.PHONY: rules-check
+rules-check: ## promtool check + unit tests of the chart's alert rules (deploy/monitoring/tests; Docker)
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" -w /deploy/monitoring/tests --entrypoint /bin/promtool $(PROMETHEUS_IMAGE) check rules ../../helm/abplatform/files/alerts.yaml
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" -w /deploy/monitoring/tests --entrypoint /bin/promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yaml
+
 .PHONY: chart-check
 chart-check: ## helm lint + the chart's migrations.latest is the newest migration
 	helm lint deploy/helm/abplatform

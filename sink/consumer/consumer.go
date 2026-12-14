@@ -159,6 +159,7 @@ var errCrash = errors.New("failpoint crash")
 func Run(ctx context.Context, cfg Config) error {
 	cfg.defaults()
 	s := &Sink{cfg: cfg, m: newMetrics(cfg.Registerer), parts: map[tp]*partState{}}
+	s.m.initTopics(cfg.Topics)
 	opts := append([]kgo.Opt{
 		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ConsumerGroup(cfg.Group),

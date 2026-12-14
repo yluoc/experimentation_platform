@@ -954,6 +954,73 @@ curl -s localhost:8091/api/experiments/900/results | jq '.provenance, .rows[0].m
 - Rows loaded before migration 0007 have no provenance; the panel says so.
 - The main table shows the raw estimate while the guardrail badge uses the decision basis (CUPED where it applies), so their colours can differ (D80).
 
+## Phase 16 (v2): observability on k3d (done)
+
+### What's done
+- **Monitoring stack** (`deploy/monitoring/`, `make monitoring-up` / `monitoring-down`): kube-prometheus-stack 96.2.1 (Prometheus v3.17.0, Grafana 13.4.0, Alertmanager v0.35.1) in the `monitoring` namespace, with laptop-sized limits. The k3s components without endpoints, node-exporter, kube-state-metrics and the default rules are off. Alertmanager posts to an in-cluster `alert-receiver` (the repo's `pipeline/webhook.py`). It is separate from the abplatform chart (D81).
+- **Chart** (`templates/monitoring.yaml`, flags off by default; the scrape annotations are unchanged):
+  - PodMonitors for assignment, results API, sink and Redpanda's `/public_metrics` (`metrics.serviceMonitor.enabled`);
+  - a PrometheusRule from `files/alerts.yaml` (`metrics.prometheusRule.enabled`);
+  - a Grafana dashboard ConfigMap for the sidecar (`metrics.grafanaDashboard.enabled`).
+
+  Airflow 3.4 has no Prometheus endpoint and isn't scraped. `MONITORING=1 make k3d-up` keeps the flags on. A new value, `airflow.pipelineEnd`, bounds the DAG's window.
+- **Results API metrics** (`resultsapi/pipelinemetrics.go`): `abp_results_latest_run_timestamp_seconds{experiment,status}`, `abp_pipeline_last_run_success`, `abp_pipeline_last_run_timestamp_seconds` and `abp_pipeline_runs{status}`, read from `results` ⋈ `pipeline_runs` once per scrape.
+- **Sink:** the per-topic error counters (dead-lettered, decode errors, late, clock skew) now start at 0. Before, a healthy sink exported no such series, so the dashboard showed "no data". It also meant `increase()` in `SinkDeadLetters` couldn't see the first dead letter.
+- **Alerts:** `SinkConsumerLagGrowing` (broker-side lag), `SinkDeadLetters`, `ResultsStale` (> 26 h, running experiments), `PipelineRunFailed`. Each has a runbook in [`docs/runbooks/`](runbooks/README.md), which also lists the alerts dropped and why.
+- **promtool tests:** `deploy/monitoring/tests/alerts_test.yaml`, run by `make rules-check` (in CI).
+- **Grafana dashboard** (10 panels): Kafka in, lag (broker vs sink), Parquet writes, dead letters/late, HTTP rate and p99, results age, newest run and its age, runs by status.
+- **Demo on k3d** (`make k3d-demo`): Hillstrom and Cookie Cats replayed into the cluster's Redpanda from a work pod, sink, then `abplatform_daily` for 2026-11-22. Criteo (3.1 GB raw) is left out.
+- **Alert drill** (`make alert-drill`): fires `PipelineRunFailed` with a run for a day with no data, then resolves it with a successful run, and saves everything to `docs/results/v2/alerts/`.
+- **Docs:** DESIGN §18 (monitoring and the SLOs: results by 06:00 UTC, config propagation p99 < 100 ms, and how each is measured), D81.
+
+### Measured
+- **Alert drill** ([v2/alerts/timeline.txt](results/v2/alerts/timeline.txt), [drill.txt](results/v2/alerts/drill.txt), payloads in [receiver-alerts.jsonl](results/v2/alerts/receiver-alerts.jsonl)): run marked failed at 10:14:42Z.
+
+  | Step | Time after the failure |
+  |---|---|
+  | Metric showed 0 | +10 s |
+  | Alert firing | +25 s |
+  | Alertmanager payload received by the webhook | +41 s |
+  | Resolved notification | 47 s after the successful re-run finished (+220 s) |
+
+  The scrape and rule-evaluation intervals are 30 s and `group_wait` is 10 s, so about 1 minute is the expected worst case.
+- **Every dashboard query returns data** over the last hour of the demo: 14/14 queries ([v2/grafana/panels.txt](results/v2/grafana/panels.txt), `deploy/monitoring/check_panels.py`).
+- **k3d demo** ([v2/monitoring/k3d-demo.txt](results/v2/monitoring/k3d-demo.txt)):
+  - 154,189 exposures and 919,324 metric events replayed;
+  - the sink drained them (lag 0);
+  - the DAG run for 2026-11-22 took 35 s from `begin` to `finish` (`pipeline_runs`), and 53 s from trigger to the end of the Airflow run;
+  - the Hillstrom and Cookie Cats lifts, CIs, p-values and SRM p equal `make demo`'s ([v2/after/demo.txt](results/v2/after/demo.txt)).
+
+  The first attempt is in the file too: its DAG run hung because the script paused the DAG.
+
+### Screenshots (new)
+- `docs/screenshots/15-grafana-abplatform.png`: the dashboard after the demo. The replay burst at 09:41, broker lag of ~1 M draining, rows to Parquet, HTTP traffic, results age, the newest run.
+- `docs/screenshots/16-grafana-alert-firing.png`: `PipelineRunFailed` firing in Grafana's alert list.
+- `docs/screenshots/17-grafana-pipeline-failed.png`: the dashboard during the drill ("FAILED").
+
+### Tests (all pass)
+- `make rules-check`: `promtool check rules` (5 rules) and `promtool test rules` (firing and non-firing cases for all four alerts).
+- Go: `TestPipelineCollector` (Postgres) and `TestInitTopicsExportsZeroCounters`.
+- `make chart-check` with the monitoring flags on and off.
+
+### How to run
+```bash
+make k3d-up && make monitoring-up      # cluster + kube-prometheus-stack, chart flags on
+make k3d-demo                          # needs make datasets (Hillstrom, Cookie Cats)
+make alert-drill                       # -> docs/results/v2/alerts/
+kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost:3000/d/abplatform (admin / abp)
+python3 deploy/monitoring/check_panels.py    # with Prometheus port-forwarded to :19090
+make rules-check                       # promtool, no cluster needed
+```
+
+### Known issues / left
+- **Freshness SLO gap:** the 06:00 UTC deadline has no direct alert. A run that never starts (scheduler down, DAG paused) is caught only by `ResultsStale`, 26 h later. That needs Airflow scheduler metrics (OpenTelemetry → collector).
+- **Config propagation** p99 is still only measured offline (`make bench`, D50).
+- **`make k3d-demo` and catchup:** to run one day, it narrows the DAG window with a `helm upgrade`, which restarts Airflow. Catchup then also creates the scheduled runs between the last scheduled run and the window. Those outside the window end at once with no tasks.
+  - A run in flight during such a restart can be left `running` in `pipeline_runs`: its `finish` task dies with it. That happened once during the first attempt, and the row was set to failed by hand (noted in k3d-demo.txt).
+  - `pipeline_runs` rows stuck in `running` aren't alerted on (`abp_pipeline_runs{status="running"}` shows them on the dashboard).
+- **Alert labels:** during a results API rollout both pods report the pipeline gauges, so an alert can briefly carry two `pod` labels. The dashboard aggregates them away; the alerts don't.
+
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
 - The Playwright smoke test could run in CI against `make demo`'s stack.

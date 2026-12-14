@@ -1,0 +1,93 @@
+deploy/monitoring/alert-drill.sh
+# alert drill: 2026-12-14T10:11:27Z  (receiver already had 0 firing / 0 resolved PipelineRunFailed payloads)
+$ SKIP_DATA=1 FAIL_DAY=2026-11-30 deploy/k3d-demo.sh
+
+== abplatform_daily for 2026-11-22 (freshness limit 360 h) (0 s)
+I1214 05:11:31.926691   26413 request.go:754] "Waited before sending request" delay="1.178793803s" reason="client-side throttling, not priority and fairness" verb="GET" URL="https://0.0.0.0:39087/apis/apps/v1/namespaces/abplatform/replicasets?labelSelector=app.kubernetes.io%2Finstance%3Dabp%2Capp.kubernetes.io%2Fname%3Dairflow-api-server"
+run manual__2026-12-14T10:12:35.419091+00:00 (2026-11-22): success  (finished 2026-12-14T10:13:18Z)
+
+== results as of 2026-11-22 (111 s)
+   experiment   |  metric   | basis | lift_pct |    ci_95_pct    |    p     |  srm_p   |   trust   
+----------------+-----------+-------+----------+-----------------+----------+----------+-----------
+ home_feed      | sessions  | cuped |     3.40 | [1.77, 5.03]    |  3.3e-05 |  1.2e-01 | trusted
+ checkout_copy  | revenue   | cuped |     6.59 | [-0.98, 14.16]  |  7.8e-02 |  9.1e-01 | trusted
+ search_ranking | clicks    | cuped |     1.96 | [-0.43, 4.35]   |  1.1e-01 |  9.6e-07 | untrusted
+ hillstrom      | spend     | cuped |   117.27 | [54.06, 180.49] |  1.3e-07 |  9.0e-01 | trusted
+ hillstrom      | spend     | cuped |    64.54 | [14.65, 114.43] |  1.2e-03 |  9.0e-01 | trusted
+ cookie_cats    | active_d7 | raw   |    -4.31 | [-6.92, -1.70]  |  1.6e-03 |  8.6e-03 | trusted
+(6 rows)
+
+demo-pipeline print-results: 0 s
+
+== abplatform_daily for 2026-11-30 (no data that day, freshness limit 3 h): expected to fail (111 s)
+I1214 05:13:23.668952   27452 request.go:754] "Waited before sending request" delay="1.13435653s" reason="client-side throttling, not priority and fairness" verb="GET" URL="https://0.0.0.0:39087/apis/apps/v1/namespaces/abplatform/replicasets?labelSelector=app.kubernetes.io%2Finstance%3Dabp%2Capp.kubernetes.io%2Fname%3Dairflow-api-server"
+run scheduled__2026-12-01T02:00:00+00:00 (2026-11-30): failed  (finished 2026-12-14T10:14:48Z)
+
+== chart defaults back (pipelineStart 2026-11-16, no end, freshness 3 h) (201 s)
+I1214 05:14:54.581090   28004 request.go:754] "Waited before sending request" delay="1.168824169s" reason="client-side throttling, not priority and fairness" verb="GET" URL="https://0.0.0.0:39087/apis/apps/v1/namespaces/abplatform/replicasets?labelSelector=app.kubernetes.io%2Finstance%3Dabp%2Capp.kubernetes.io%2Fname%3Dairflow-api-server"
+
+== done (261 s)
+
+== pipeline_runs after the failed run
+ id |  run_date  | status  |  trigger  |          started_at           |          finished_at          
+----+------------+---------+-----------+-------------------------------+-------------------------------
+  9 | 2026-11-30 | failed  | scheduled | 2026-12-14 10:14:33.065559+00 | 2026-12-14 10:14:42.530299+00
+  8 | 2026-11-22 | success | manual    | 2026-12-14 10:12:40.582018+00 | 2026-12-14 10:13:12.549115+00
+  7 | 2026-11-22 | success | manual    | 2026-12-14 10:07:25.506369+00 | 2026-12-14 10:08:00.645631+00
+  6 | 2026-11-22 | running | scheduled | 2026-12-14 10:04:32.665144+00 | 
+(4 rows)
+
+PipelineRunFailed: firing; firing payloads received: 1
+
+== resolve: abplatform_daily for 2026-11-22 again (succeeds)
+I1214 05:15:55.266220   28411 request.go:754] "Waited before sending request" delay="1.128065574s" reason="client-side throttling, not priority and fairness" verb="GET" URL="https://0.0.0.0:39087/apis/apps/v1/namespaces/abplatform/replicasets?labelSelector=app.kubernetes.io%2Finstance%3Dabp%2Capp.kubernetes.io%2Fname%3Dairflow-api-server"
+I1214 05:17:46.790427   29534 request.go:754] "Waited before sending request" delay="1.113731228s" reason="client-side throttling, not priority and fairness" verb="GET" URL="https://0.0.0.0:39087/apis/apps/v1/namespaces/abplatform/replicasets?labelSelector=app.kubernetes.io%2Finstance%3Dabp%2Capp.kubernetes.io%2Fname%3Dairflow-api-server"
+== abplatform_daily for 2026-11-22 (freshness limit 360 h) (0 s)
+run manual__2026-12-14T10:16:58.589222+00:00 (2026-11-22): success  (finished 2026-12-14T10:17:41Z)
+== results as of 2026-11-22 (111 s)
+== chart defaults back (pipelineStart 2026-11-16, no end, freshness 3 h) (111 s)
+== done (171 s)
+ id |  run_date  | status  |  trigger  |          started_at           |          finished_at          
+----+------------+---------+-----------+-------------------------------+-------------------------------
+ 10 | 2026-11-22 | success | manual    | 2026-12-14 10:17:03.203541+00 | 2026-12-14 10:17:35.128488+00
+  9 | 2026-11-30 | failed  | scheduled | 2026-12-14 10:14:33.065559+00 | 2026-12-14 10:14:42.530299+00
+  8 | 2026-11-22 | success | manual    | 2026-12-14 10:12:40.582018+00 | 2026-12-14 10:13:12.549115+00
+  7 | 2026-11-22 | success | manual    | 2026-12-14 10:07:25.506369+00 | 2026-12-14 10:08:00.645631+00
+(4 rows)
+
+PipelineRunFailed: inactive; resolved payloads received: 1
+
+== timeline
+PipelineRunFailed drill: run 9 for 2026-11-30, failed at 2026-12-14 10:14:42Z
+(Prometheus times are 5 s query_range steps; scrape and rule evaluation every 30 s)
+  run marked failed in pipeline_runs (finished_at)           10:14:42Z  +    0 s
+  abp_pipeline_last_run_success == 0 first seen              10:14:52Z  +   10 s
+  ALERTS pending first seen (rule has no 'for', so brief)    -
+  ALERTS firing first seen                                   10:15:07Z  +   25 s
+  Alertmanager firing payload received by the webhook        10:15:23Z  +   41 s
+  successful re-run finished                                 10:17:35Z  +  173 s
+  Alertmanager resolved payload received by the webhook      10:18:22Z  +  220 s
+
+firing payload (the alert):
+{
+  "status": "firing",
+  "labels": {
+    "alertname": "PipelineRunFailed",
+    "container": "resultsapi",
+    "endpoint": "http",
+    "instance": "10.42.0.158:8091",
+    "job": "abplatform/abp-resultsapi",
+    "namespace": "abplatform",
+    "pod": "abp-resultsapi-c8776b949-2lj6h",
+    "prometheus": "monitoring/kps-kube-prometheus-stack-prometheus",
+    "severity": "critical",
+    "team": "abplatform"
+  },
+  "annotations": {
+    "description": "The newest finished abplatform_daily run is marked failed in pipeline_runs: a blocking check (freshness, schema) or a task error. Results for that date were not updated.",
+    "runbook_url": "https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/pipeline-run-failed.md",
+    "summary": "The newest pipeline run failed"
+  },
+  "startsAt": "2026-12-14T10:15:02.735Z"
+}
+exit 0

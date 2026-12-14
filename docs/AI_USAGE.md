@@ -219,3 +219,14 @@ Written by Claude Code: the `direction` field and catalogue upsert, migration 00
 | Numbers on the page | `e2e/data.spec.ts` reads the `results` table with `psql`, not through the API it checks, and compares every number shown for the three datasets. |
 | Mistakes caught by testing | The first API version computed the verdict before the numbers were scanned, so every verdict was "inconclusive"; the Postgres test caught it. Rows without provenance fell through to "the newest run" as their producing run; the test for pre-0007 rows caught that too. Playwright could not import `format.ts` (JSON import), so the formatters moved to `numfmt.ts`, shared by the page and the test. |
 
+## v2 phase 16: observability on k3d
+
+Written by Claude Code: the monitoring values and install script, the chart's PodMonitors, PrometheusRule and dashboard, the alert rules and their promtool tests, the results API pipeline gauges, the sink counter initialisation, the k3d demo and alert-drill scripts, the panel check, the runbooks, DESIGN §18 and D81.
+
+| Artifact | How it was verified |
+|---|---|
+| Alert rules | `promtool test rules` with firing and non-firing cases for each alert (`make rules-check`, in CI). In the cluster, `PipelineRunFailed` was fired on purpose and resolved, with the Alertmanager payloads saved (`docs/results/v2/alerts/`). |
+| Pipeline gauges | `TestPipelineCollector` on Postgres, with expected epoch values. During the drill the gauge showed 0 ten seconds after the run was marked failed. |
+| Dashboard | `check_panels.py` runs every query against the cluster's Prometheus: 14/14 return data. The screenshots were checked by eye. |
+| Mistakes caught by running it | The dead-letter panel had no data, because the sink creates its counters lazily. That also hid the first dead letter from `increase()`; fixed and tested. Alertmanager first failed to load its config, because overriding the route dropped the `null` receiver the chart's sub-route uses. The demo script paused the DAG right after triggering it, and Airflow 3.4 then schedules no tasks; the run hung until this was found from its task states. The script was edited while it was running, which broke that run; it was re-run. Hand-computed epochs in the first collector test were wrong. The first ResultsStale test sampled too sparsely for the lookback window. |
+

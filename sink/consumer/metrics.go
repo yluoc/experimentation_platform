@@ -62,3 +62,16 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	}
 	return m
 }
+
+// initTopics creates the per-topic error counters at 0, so the series exist
+// before the first error: a healthy sink still exports them (the dashboard
+// shows 0, not "no data"), and increase() in the SinkDeadLetters alert sees
+// the first dead letter as 0 -> 1 instead of a new series.
+func (m *metrics) initTopics(topics []string) {
+	for _, t := range topics {
+		m.late.WithLabelValues(t)
+		m.skewed.WithLabelValues(t)
+		m.decodeErrors.WithLabelValues(t)
+		m.deadLettered.WithLabelValues(t)
+	}
+}

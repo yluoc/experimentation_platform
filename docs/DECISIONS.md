@@ -870,3 +870,23 @@ Each entry: context → options → decision → consequence. Newest last.
   - The main table and the guardrail badge can disagree in colour when the raw CI includes 0 but the CUPED one does not. The badge is the decision; the table is the raw estimate.
   - `make dashboard-e2e` compares every number on the scorecard of the three real datasets with the `results` table read by `psql` ([v2/dashboard-e2e.txt](results/v2/dashboard-e2e.txt)).
 
+
+## D81. Monitoring: kube-prometheus-stack beside the chart, alerts only on scraped metrics (phase 16)
+
+- **Context:** phase 7 left `/metrics` endpoints with scrape annotations, but no Prometheus, no alerts and no dashboards (D50). The v2 plan asks for monitoring on k3d with tested alerts and runbooks, without made-up panels.
+- **Options:**
+  - **Install:** (a) kube-prometheus-stack as a subchart of `abplatform`; (b) its own pinned install (`deploy/monitoring/`), with the app chart shipping only PodMonitors, a PrometheusRule and a dashboard ConfigMap behind flags.
+  - **Consumer lag:** (a) the sink's own `abp_sink_consumer_lag` gauge; (b) the broker's view, high watermark minus the group's committed offset, from Redpanda's `/public_metrics`.
+  - **Pipeline health:** (a) Airflow metrics (StatsD → exporter, or OpenTelemetry → collector); (b) the `pipeline_runs` table, exported by the results API.
+  - **Alert set:** (a) every alert in the original plan; (b) only the ones whose metric is scraped in the cluster.
+- **Decision:** (b) in each case.
+  - The app chart stays installable without the Prometheus Operator CRDs: all three flags are off by default.
+  - The broker keeps counting when the sink is down, and a dead sink exports no gauge, so (a) would go silent exactly when the alert matters.
+  - Airflow 3.4 has no Prometheus endpoint, and a StatsD exporter or OTel collector is one more component. `pipeline_runs` is already the record of each run (written by the DAG's `finish` task), and the results API already has the database pool. Its gauges are computed by one query per scrape, with a 5 s timeout. A failed query makes the scrape fail rather than return stale numbers.
+  - Four alerts: sink lag growing, dead letters, results stale (> 26 h, running experiments only), newest pipeline run failed. Dropped: SDK dropped exposures (the SDK isn't in the cluster), config push errors (no metric, D50), guardrail job checkpointing (not in the chart).
+  - Alertmanager posts to the repo's webhook stub (`pipeline/webhook.py`) in-cluster, so alert payloads can be saved as evidence.
+- **Consequence:**
+  - `make rules-check` (promtool, in CI) tests every alert's firing and non-firing cases against synthetic series.
+  - The freshness SLO's 06:00 deadline has no direct alert: a run that never starts is only caught 26 h later by `ResultsStale` (DESIGN §18). Closing that gap needs Airflow scheduler metrics.
+  - Config propagation p99 is still only measured offline (`make bench`).
+  - `make k3d-demo` narrows the DAG's window (`airflow.pipelineStart`/`pipelineEnd`) while it runs, because Airflow 3.4 schedules no tasks of a paused DAG and unpausing a catchup DAG creates a run for every day since the start date.

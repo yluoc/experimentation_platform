@@ -1,0 +1,32 @@
+PipelineRunFailed drill: run 9 for 2026-11-30, failed at 2026-12-14 10:14:42Z
+(Prometheus times are 5 s query_range steps; scrape and rule evaluation every 30 s)
+  run marked failed in pipeline_runs (finished_at)           10:14:42Z  +    0 s
+  abp_pipeline_last_run_success == 0 first seen              10:14:52Z  +   10 s
+  ALERTS pending first seen (rule has no 'for', so brief)    -
+  ALERTS firing first seen                                   10:15:07Z  +   25 s
+  Alertmanager firing payload received by the webhook        10:15:23Z  +   41 s
+  successful re-run finished                                 10:17:35Z  +  173 s
+  Alertmanager resolved payload received by the webhook      10:18:22Z  +  220 s
+
+firing payload (the alert):
+{
+  "status": "firing",
+  "labels": {
+    "alertname": "PipelineRunFailed",
+    "container": "resultsapi",
+    "endpoint": "http",
+    "instance": "10.42.0.158:8091",
+    "job": "abplatform/abp-resultsapi",
+    "namespace": "abplatform",
+    "pod": "abp-resultsapi-c8776b949-2lj6h",
+    "prometheus": "monitoring/kps-kube-prometheus-stack-prometheus",
+    "severity": "critical",
+    "team": "abplatform"
+  },
+  "annotations": {
+    "description": "The newest finished abplatform_daily run is marked failed in pipeline_runs: a blocking check (freshness, schema) or a task error. Results for that date were not updated.",
+    "runbook_url": "https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/pipeline-run-failed.md",
+    "summary": "The newest pipeline run failed"
+  },
+  "startsAt": "2026-12-14T10:15:02.735Z"
+}

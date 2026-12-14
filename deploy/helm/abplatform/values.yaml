@@ -10,6 +10,17 @@ image:
   ids: {}
   pullPolicy: IfNotPresent
 
+# Phase 16: prometheus-operator resources (deploy/monitoring/ installs the
+# operator; `make monitoring-up` enables these). Off: no CRDs needed.
+metrics:
+  serviceMonitor:
+    enabled: false        # PodMonitors: assignment, resultsapi, sink, redpanda
+    interval: 30s
+  prometheusRule:
+    enabled: false        # files/alerts.yaml
+  grafanaDashboard:
+    enabled: false        # files/grafana-dashboard.json, for the Grafana sidecar
+
 # Newest file in assignment/migrations (without .sql). Services wait for it in
 # an init container; `make chart-check` fails if it is out of date.
 migrations:
@@ -64,6 +75,7 @@ airflow:
   duckdbMemoryLimit: 1GB
   # First analysed day of abplatform_daily (UTC); the DAGs start paused.
   pipelineStart: "2026-11-16"
+  pipelineEnd: ""         # last analysed day ('' = none); k3d-demo narrows the window
   settleSeconds: 300
   freshnessMaxLagHours: 3
   scheduler:
