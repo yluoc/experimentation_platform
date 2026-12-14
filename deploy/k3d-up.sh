@@ -4,7 +4,8 @@
 # created through the admin API, as in production.
 #
 #  1. create the k3d cluster $CLUSTER (if missing), port $PORT -> ingress
-#  2. build the images (unless SKIP_BUILD=1) and import them into the cluster
+#  2. build the images (unless SKIP_BUILD=1) and import them into the cluster;
+#     their image IDs go into the pod templates, so a rebuilt :dev image rolls its pods
 #  3. helm upgrade --install, wait for every Deployment and the setup Job
 #  4. check the dashboard and the API through the ingress
 # Needs Docker, k3d, helm, kubectl, curl.
@@ -33,6 +34,8 @@ done
 log "cluster $CLUSTER"
 if ! k3d cluster list "$CLUSTER" >/dev/null 2>&1; then
   k3d cluster create "$CLUSTER" --agents 0 -p "$PORT:80@loadbalancer" --wait --timeout 180s
+else
+  k3d cluster start "$CLUSTER" --wait --timeout 180s 2>&1 | grep -v '^$' || true  # a stopped cluster
 fi
 kubectl config use-context "k3d-$CLUSTER" >/dev/null
 
@@ -40,10 +43,11 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   log "build images"
   docker compose -f deploy/docker-compose.yml --profile app build --quiet
 fi
-IMAGES=()
-for i in assignment sink resultsapi pipeline; do
+IMAGES=() IDS=()
+for i in assignment sink resultsapi pipeline airflow; do
   [[ "$TAG" == dev ]] || docker tag "abplatform/$i:dev" "abplatform/$i:$TAG"
   IMAGES+=("abplatform/$i:$TAG")
+  IDS+=(--set-string "image.ids.$i=$(docker image inspect -f '{{.Id}}' "abplatform/$i:$TAG" | cut -c8-19)")
 done
 log "import images"
 k3d image import -c "$CLUSTER" "${IMAGES[@]}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'ERRO|Successfully' || true
@@ -54,7 +58,7 @@ done
 
 log "helm upgrade --install"
 helm upgrade --install abp deploy/helm/abplatform -n "$NS" --create-namespace \
-  --set image.tag="$TAG" \
+  --set image.tag="$TAG" "${IDS[@]}" \
   --wait --wait-for-jobs --timeout 15m "$@" 2>&1 | grep -v '^$'
 kubectl -n "$NS" get pods -o wide
 
@@ -66,6 +70,6 @@ curl -sf "$base/api/experiments" >/dev/null && echo "results API OK: $base/api/e
 log "done"
 cat <<EOF
 Dashboard:   $base/
-Dagster UI:  kubectl -n $NS port-forward svc/abp-dagster 3000:3000   then http://localhost:3000/
+Airflow UI:  kubectl -n $NS port-forward svc/abp-airflow-api 8080:8080   then http://localhost:8080/
 Remove:      make k3d-down
 EOF

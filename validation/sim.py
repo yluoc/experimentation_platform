@@ -2,7 +2,7 @@
 
     simulator.model (users, sessions, metric events, exact ground truth)
       -> simulator.simulate.inject_faults (dropped / cross-variant exposures)
-      -> validation.fastpath.suffstats (numpy twin of the Spark job)
+      -> validation.fastpath.suffstats (numpy twin of the SQL engine's suffstats)
       -> analysis.results.analyze (the production stats code)
 
 What is skipped, and why it does not change the statistics:
@@ -11,7 +11,7 @@ What is skipped, and why it does not change the statistics:
   instead of the Go SDK's xxHash bucketing. The SDK path is validated in
   phase 1 (uniformity and golden vectors) and costs a subprocess per run.
 - **Delivery** (event IDs, duplicates, lateness, Parquet) is skipped. The
-  pipeline removes duplicates exactly (D24), and ``fastpath`` equals Spark on
+  pipeline removes duplicates exactly (D24), and ``fastpath`` equals the SQL engine on
   the same events (validation/tests/test_fastpath.py, §6 of VALIDATION.md).
 
 The experiment has one layer with full allocation, so every user is eligible;

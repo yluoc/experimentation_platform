@@ -37,7 +37,7 @@ echo "== starting services (logs in $LOGS/)"
 DATABASE_URL=$DB bin/assignment-server -resync 5s >"$LOGS/assignment.log" 2>&1 & pids+=($!)
 wait_http http://127.0.0.1:8090/healthz
 bin/resultsapi -http :8091 -static dashboard/dist -admin http://127.0.0.1:8090 -db "$DB" >"$LOGS/resultsapi.log" 2>&1 & pids+=($!)
-uv run python -m orchestration.webhook --port 8765 --out "$LOGS/alerts.jsonl" >"$LOGS/webhook.log" 2>&1 & pids+=($!)
+uv run python -m pipeline.webhook --port 8765 --out "$LOGS/alerts.jsonl" >"$LOGS/webhook.log" 2>&1 & pids+=($!)
 bin/guardrails -db "$DB" -webhook http://127.0.0.1:8765/ -dashboard http://localhost:8091 -job "demo-$(date +%s)" >"$LOGS/guardrails.log" 2>&1 & pids+=($!)
 wait_http http://127.0.0.1:8091/api/healthz
 wait_http http://127.0.0.1:9103/healthz

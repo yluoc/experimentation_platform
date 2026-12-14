@@ -10,7 +10,7 @@
 ``run`` executes §1–§5 of docs/VALIDATION.md in memory (fixed seeds) and
 writes, per check, ``<check>.json`` (summary), ``<check>.csv`` (summary
 table), ``runs_<check>.csv.gz`` (one row per run and metric) and PNG charts.
-``e2e`` compares the Spark path with the fast path on one run that went through
+``e2e`` compares the real path (SQL engine) with the fast path on one run that went through
 Kafka (§6). ``plots`` rebuilds the charts from the saved files and ``summary``
 writes ``summary.md`` from the JSON files.
 """
@@ -283,7 +283,7 @@ def parse_args(argv=None):
     c = sub.add_parser("check-aa", help="exit 1 unless every A/A FPR CI in aa.json contains 0.05")
     c.add_argument("--out", default="docs/results/validation")
     c.set_defaults(fn=cmd_check_aa)
-    e = sub.add_parser("e2e", help="§6: Spark path vs fast path on one Kafka run")
+    e = sub.add_parser("e2e", help="§6: real path (SQL engine) vs fast path on one Kafka run")
     e.add_argument("--run", required=True, help="run dir of simulate-e2e (ground_truth.json ...)")
     e.add_argument("--data", required=True, help="Parquet root the sink wrote")
     e.add_argument("--config", required=True, help="the simulator config of that run")

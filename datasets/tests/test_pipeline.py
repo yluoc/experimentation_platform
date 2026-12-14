@@ -1,5 +1,5 @@
 """The fixtures through the real pipeline: adapt -> bin/replay (direct
-Parquet mode, the sink's writer) -> the Spark analysis job; the results must
+Parquet mode, the sink's writer) -> the SQL analysis engine; the results must
 equal the pandas reference computed from the same raw rows
 (the check `make datasets-check` runs on the full datasets)."""
 
@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from analysis import __main__ as cli
+from analysis import store
 from datasets import check, compare, reference
 from datasets.adapt import adapt
 from datasets.catalog import FIXTURES
@@ -20,7 +21,7 @@ from simulator.gobin import binary
 
 
 @pytest.mark.parametrize("key", ["hillstrom", "cookie_cats", "criteo_uplift"])
-def test_pipeline_equals_pandas_reference(key, spark, tmp_path):
+def test_pipeline_equals_pandas_reference(key, tmp_path):
     x = EXPERIMENTS[key]
     src = adapt(key, raw=FIXTURES, out=tmp_path)
     subprocess.run(
@@ -48,13 +49,11 @@ def test_pipeline_equals_pandas_reference(key, spark, tmp_path):
             "--out",
             str(tmp_path / "results"),
             "--no-postgres",
-            "--shuffle-partitions",
-            "2",
         ]
     )
     cli.run(args)
     path = tmp_path / "results" / f"date={date}" / "results.parquet"
-    rows = [r.asDict() for r in spark.read.parquet(str(path)).collect()]
+    rows = store.read_rows(path)
     final = [r for r in rows if r["as_of_date"] == date and not r["is_control"]]
 
     with gzip.open(src / "units.csv.gz", "rt") as f:

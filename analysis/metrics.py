@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Raw metric names, in the order the Spark job pivots them.
+# Raw metric names, in a fixed order (the order of the metric_catalog rows).
 RAW_METRICS: tuple[str, ...] = (
     "sessions",
     "impressions",

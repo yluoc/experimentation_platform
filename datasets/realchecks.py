@@ -3,9 +3,9 @@
     python -m datasets realchecks [--runs 1000] [--criteo-name criteo_uplift-s0.05]
 
 The checks run the platform's own stats library (``analysis.stats``) on the
-same per-arm sums the Spark job produces; ``python -m datasets check`` shows
+same per-arm sums the SQL engine produces; ``python -m datasets check`` shows
 the pipeline equals that library on these data to ~1e-12, so this is the
-pipeline's statistics without rerunning Spark 1,000 times.
+pipeline's statistics without rerunning the pipeline 1,000 times.
 
 1. **Placebo A/A**: split the *control* arm at random into two fake arms
    (50/50), compare them, 1,000 times per dataset; report the false-positive

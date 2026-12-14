@@ -5,9 +5,13 @@
         --out data/runs/fast/results [--database-url postgres://... | --no-postgres]
 
 Computes daily cumulative sufficient statistics for every experiment from its
-start up to --date (Spark), turns them into results (analysis.stats), writes
+start up to --date, turns them into results, writes
 both to Parquet under --out/date=<date>/ and upserts the results into the
 Postgres ``results`` table.
+
+The engine is DuckDB over analysis/sql/*.sql (analysis.sqlengine), with
+distribution functions and the advanced columns from analysis.stats
+(DECISIONS.md D70-D71). The v1 engine was removed in phase 14 (D79).
 """
 
 from __future__ import annotations
@@ -16,14 +20,11 @@ import argparse
 import datetime as dt
 import os
 import sys
-import time
 from pathlib import Path
 
 from analysis import spec as spec_mod
 from analysis import store
-from analysis.jobs import spark as spark_mod
-from analysis.jobs import suffstats
-from analysis.results import Options, analyze_all
+from analysis.results import Options
 
 DEFAULT_DB = "postgres://abp:abp@localhost:5432/abplatform"
 
@@ -38,37 +39,33 @@ def parse_args(argv=None):
     p.add_argument("--no-postgres", action="store_true", help="only write Parquet")
     p.add_argument("--alpha", type=float, default=0.05)
     p.add_argument("--mde", type=float, default=0.02, help="relative MDE for the mSPRT τ")
-    p.add_argument("--shuffle-partitions", type=int, default=16)
     return p.parse_args(argv)
 
 
 def run(a) -> dict:
+    from analysis import sqlengine
+
     specs = spec_mod.load(a.registry)
-    t0 = time.monotonic()
-    spark = spark_mod.session(shuffle_partitions=a.shuffle_partitions)
-    ss = suffstats.compute(spark, a.data, specs, a.date)
-    t_spark = time.monotonic() - t0
-    results = analyze_all(specs, ss.rows, Options(alpha=a.alpha, mde_rel=a.mde))
-    t_stats = time.monotonic() - t0 - t_spark
-    summary = dict(ss.summary)
+    r = sqlengine.compute(a.data, specs, a.date, Options(alpha=a.alpha, mde_rel=a.mde))
+    summary = dict(r.summary)
     summary.update(
-        suffstats_rows=len(ss.rows),
-        results_rows=len(results),
-        spark_seconds=round(t_spark, 2),
-        stats_seconds=round(t_stats, 3),
+        suffstats_rows=len(r.suffstats),
+        results_rows=len(r.results),
         experiments={
-            s.key: experiment_summary(s, results, a.date) for s in specs if s.as_of_dates(a.date)
+            s.key: experiment_summary(s, r.results, a.date) for s in specs if s.as_of_dates(a.date)
         },
     )
-    d = store.write_run(spark, a.out, a.date, ss.rows, results, summary)
+    con = r.con or sqlengine.connect()
+    d = sqlengine.write_run(con, a.out, a.date, r, summary)
     loaded = 0
     if not a.no_postgres:
-        loaded = store.write_postgres(results, a.database_url)
+        loaded = store.write_postgres(r.results, a.database_url)
     print(
-        f"analysis {a.date}: {len(specs)} experiments, {len(ss.rows)} suffstats rows, "
-        f"{len(results)} results rows -> {d}"
+        f"analysis {a.date}: {len(specs)} experiments, {len(r.suffstats)} suffstats rows, "
+        f"{len(r.results)} results rows -> {d}"
         + (f"; {loaded} rows upserted into Postgres results" if loaded else "")
-        + f" (spark {t_spark:.1f}s, stats {t_stats:.2f}s)",
+        + f" (sql {summary.get('sql_seconds', 0):.1f}s,"
+        f" stats {summary.get('stats_seconds', 0):.2f}s)",
         file=sys.stderr,
     )
     return summary

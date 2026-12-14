@@ -5,7 +5,7 @@
 Reads ``<root>/date=<D>/results.parquet`` from both (every as-of snapshot in
 it) and compares every column of every (as_of_date, variant, metric) row.
 Integers, strings and booleans must be equal; floats must be bit-identical or,
-if not, are reported with their largest relative difference (Spark sums in
+if not, are reported with their largest relative difference (the engine sums in
 file order, and the two modes cut Parquet files differently, so the last bits
 of a float sum may differ). Exits 1 on any row-set or non-float difference or
 a float difference above 1e-12 relative.

@@ -1,1 +1,1 @@
-"""Analysis engine: PySpark jobs (jobs/) and a pure-numpy stats library (stats/)."""
+"""Analysis engine: DuckDB SQL stages (sql/, sqlengine.py) and a numpy/scipy stats library."""

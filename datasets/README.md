@@ -7,7 +7,7 @@ Three public, randomized experiments, imported as the platform's own events
 ```bash
 make datasets              # download into data/raw/<key>/, verify SHA-256 (datasets/manifest.yaml),
                            # adapt into data/datasets/<name>/, profile -> docs/datasets/<key>.md
-make datasets-check        # direct replay -> Spark analysis vs the pandas reference
+make datasets-check        # direct replay -> SQL analysis vs the pandas reference
 make datasets-kafka        # Kafka replay -> sink -> analysis; must equal the direct mode (make up)
 make datasets-realchecks   # placebo A/A, semi-synthetic lift recovery, delta vs bootstrap
 make datasets-replay-bench # replay + sink throughput on the full Criteo dataset (make up)
@@ -16,8 +16,9 @@ make demo                  # the three datasets on the full stack
 
 Criteo is 14M rows (a 3.2 GB CSV). `python -m datasets adapt criteo_uplift --sample 0.05`
 keeps a deterministic 5% of users (xxHash64 of the unit id); `make datasets`
-adapts both, and the demo uses the sample. The full dataset's Spark analysis
-needs `ABP_SPARK_DRIVER_MEMORY=8g`.
+adapts both, and the demo uses the sample. The full dataset's analysis takes
+about 7 s and 7.7 GiB with DuckDB's default memory limit
+(`ABP_DUCKDB_MEMORY_LIMIT=2GB`: about 19 s, 2.3 GiB; docs/results/v2/analysis-bench*.txt).
 
 Credentials: `KAGGLE_API_TOKEN` (Kaggle → Settings → API → Create New Token),
 or `KAGGLE_USERNAME` + `KAGGLE_KEY`, or `~/.kaggle/kaggle.json`. The Makefile

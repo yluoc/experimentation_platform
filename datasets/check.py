@@ -48,11 +48,15 @@ def final_date(key: str) -> dt.date:
 
 
 def read_results(path: Path) -> list[dict]:
-    """results.parquet rows (via Spark: pyarrow is not in the stack)."""
-    from analysis.jobs.spark import session
+    """results.parquet rows, from either engine's output directory (read with
+    DuckDB: pyarrow is not in the stack, and this needs no JVM)."""
+    import duckdb
 
-    spark = session(shuffle_partitions=2, driver_memory="1g")
-    return [r.asDict() for r in spark.read.parquet(str(path)).collect()]
+    cur = duckdb.connect().execute(
+        "SELECT * FROM read_parquet($p)", {"p": str(Path(path) / "*.parquet")}
+    )
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
 
 
 def compare(rows: list[dict], ref: dict) -> tuple[list[str], int]:

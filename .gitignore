@@ -47,11 +47,6 @@ docs/results/validation/runs_*.csv.gz
 *.7z
 /datasets/**/events.tsv
 
-# Spark / Dagster local state (when run outside the data dirs)
-spark-warehouse/
-metastore_db/
-derby.log
-.dagster/
 /tmp/
 /tmp*/
 

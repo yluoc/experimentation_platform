@@ -1,0 +1,111 @@
+# Airflow 3 (phase 14; DECISIONS.md D75, D78, D79): scheduler (LocalExecutor: it runs
+# the tasks), API server (UI, REST and the task execution API) and DAG processor, all
+# from the abplatform/airflow image (DAGs baked in). Metadata in the `airflow`
+# database on the chart's Postgres, created and migrated by the setup Job. Task logs
+# and the pipeline's outputs are on the shared data volume. No triggerer: the DAGs
+# never defer.
+{{- $env := include "abp.airflowEnv" . }}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace (printf "%s-airflow" .Release.Name) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-airflow
+  labels: {{- include "abp.labels" . | nindent 4 }}
+type: Opaque
+data:
+  # Generated on install, kept on upgrade: the API server and the scheduler's tasks
+  # must share the JWT secret.
+  {{- if $secret }}
+  jwt-secret: {{ index $secret.data "jwt-secret" }}
+  api-secret-key: {{ index $secret.data "api-secret-key" }}
+  {{- else }}
+  jwt-secret: {{ randAlphaNum 48 | b64enc }}
+  api-secret-key: {{ randAlphaNum 48 | b64enc }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-airflow-api
+  labels: {{- include "abp.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "abp.selector" (dict "root" . "name" "airflow-api-server") | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+{{- range $c := list
+  (dict "name" "scheduler" "args" (list "scheduler") "values" $.Values.airflow.scheduler)
+  (dict "name" "api-server" "args" (list "api-server" "--port" "8080") "values" $.Values.airflow.apiServer)
+  (dict "name" "dag-processor" "args" (list "dag-processor") "values" $.Values.airflow.dagProcessor) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-airflow-{{ $c.name }}
+  labels: {{- include "abp.labels" $ | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # one scheduler at a time on the RWO data volume
+  selector:
+    matchLabels: {{- include "abp.selector" (dict "root" $ "name" (printf "airflow-%s" $c.name)) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "abp.labels" $ | nindent 8 }}
+        {{- include "abp.selector" (dict "root" $ "name" (printf "airflow-%s" $c.name)) | nindent 8 }}
+      annotations:
+        checksum/env: {{ $env | sha256sum }}
+        {{- include "abp.imageIdAnnotation" (dict "root" $ "name" "airflow") | nindent 8 }}
+    spec:
+      securityContext: {{- include "abp.airflowPodSecurity" $ | nindent 8 }}
+      initContainers:
+        {{- include "abp.waitForSchema" $ | nindent 8 }}
+        {{- include "abp.waitForAirflowDb" $ | nindent 8 }}
+      containers:
+        - name: airflow-{{ $c.name }}
+          image: {{ include "abp.image" (dict "root" $ "name" "airflow") }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: [airflow]
+          args: {{- toYaml $c.args | nindent 12 }}
+          env:
+            {{- $env | nindent 12 }}
+          {{- if eq $c.name "api-server" }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /api/v2/monitor/health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /api/v2/monitor/health, port: http }
+            initialDelaySeconds: 90
+            periodSeconds: 20
+            timeoutSeconds: 10
+          {{- else if eq $c.name "scheduler" }}
+          ports:
+            - { name: health, containerPort: 8974 }
+          readinessProbe:
+            httpGet: { path: /health, port: health }
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: health }
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            timeoutSeconds: 10
+          {{- else }}
+          livenessProbe:
+            exec: { command: [airflow, jobs, check, --job-type, DagProcessorJob, --local] }
+            initialDelaySeconds: 120
+            periodSeconds: 60
+            timeoutSeconds: 45
+          {{- end }}
+          securityContext: {{- include "abp.containerSecurity" $ | nindent 12 }}
+          resources: {{- toYaml $c.values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: {{ $.Release.Name }}-data }
+        - { name: tmp, emptyDir: {} }
+{{- end }}

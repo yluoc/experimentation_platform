@@ -4,10 +4,10 @@
 #
 #   NAMES   adapted run names (default: hillstrom cookie_cats criteo_uplift-s0.05;
 #           add criteo_uplift for the full 14M rows)
-#   OUT     report directory (default docs/results/datasets)
+#   OUT     report directory (default docs/results/v2/datasets; the v1
+#           reports in docs/results/datasets are kept as a record)
 #   WORK    scratch root (default data/runs/datasets/direct)
-#   ANALYSIS_FLAGS  extra flags for python -m analysis (full Criteo:
-#           ANALYSIS_FLAGS="--shuffle-partitions 64" ABP_SPARK_DRIVER_MEMORY=8g)
+#   ANALYSIS_FLAGS  extra flags for python -m analysis
 #
 # For each name: bin/replay -mode parquet -> python -m analysis --no-postgres
 # (as of the experiment's last day) -> python -m datasets check, written to
@@ -16,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NAMES=${NAMES:-hillstrom cookie_cats criteo_uplift-s0.05}
-OUT=${OUT:-docs/results/datasets}
+OUT=${OUT:-docs/results/v2/datasets}
 WORK=${WORK:-data/runs/datasets/direct}
 mkdir -p "$OUT"
 

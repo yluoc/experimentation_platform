@@ -1,4 +1,4 @@
-"""The Spark job on a tiny hand-written dataset with known answers.
+"""The SQL analysis engine on a tiny hand-written dataset with known answers.
 
 Events go through ``bin/emit -mode parquet``, i.e. the sink's own writer and
 layout, so the job reads exactly what production would give it.
@@ -26,11 +26,12 @@ Experiment 1 runs [2026-01-10, 2026-01-13) with a 2-day pre-period
 import datetime as dt
 import subprocess
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
 from analysis import spec as spec_mod
-from analysis.jobs import suffstats
+from analysis import sqlengine
 from analysis.results import analyze
 from simulator import gobin
 
@@ -115,13 +116,20 @@ def write_events(root, lines):
 
 
 @pytest.fixture(scope="module")
-def tiny(spark, tmp_path_factory):
+def tiny_root(tmp_path_factory):
     root = tmp_path_factory.mktemp("tiny")
     write_events(root, EVENTS)
     # A crashed writer's leftover (named like the sink's) must not be read.
     hour = root / "metrics" / "date=2026-01-11" / "hour=09"
     (hour / "metrics.v1-0-100-200.parquet.tmp").write_text("not parquet")
-    return suffstats.compute(spark, root, [SPEC], dt.date(2026, 1, 20))
+    return root
+
+
+@pytest.fixture(scope="module")
+def tiny(tiny_root):
+    """Suffstats rows and summary of the SQL engine."""
+    r = sqlengine.compute(tiny_root, [SPEC], dt.date(2026, 1, 20))
+    return SimpleNamespace(rows=r.suffstats, summary=r.summary)
 
 
 def row(ss, variant, day, metric):

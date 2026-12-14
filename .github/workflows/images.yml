@@ -1,6 +1,6 @@
 name: images
 
-# On main: build the four images, scan them with Trivy, push them to GHCR,
+# On main: build the five images, scan them with Trivy, push them to GHCR,
 # then deploy them on a k3d cluster with the Helm chart (deploy/k3d-up.sh) as a
 # smoke test.
 
@@ -30,25 +30,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # gate: package types that fail the build (trivy-action's `vuln-type`
-          # input, which sets TRIVY_PKG_TYPES). The pipeline image gates on OS
-          # packages only; its jars come inside the PySpark wheel (DECISIONS.md D51).
-          - { name: assignment, file: deploy/docker/go.Dockerfile, target: assignment, gate: "os,library" }
-          - { name: sink, file: deploy/docker/go.Dockerfile, target: sink, gate: "os,library" }
-          - { name: resultsapi, file: deploy/docker/go.Dockerfile, target: resultsapi, gate: "os,library" }
-          - { name: pipeline, file: deploy/docker/pipeline.Dockerfile, target: "", gate: "os" }
+          # Every image gates on OS packages and libraries (DECISIONS.md D51);
+          # accepted findings are listed with their reason in .trivyignore.
+          - { name: assignment, file: deploy/docker/go.Dockerfile, target: assignment }
+          - { name: sink, file: deploy/docker/go.Dockerfile, target: sink }
+          - { name: resultsapi, file: deploy/docker/go.Dockerfile, target: resultsapi }
+          - { name: pipeline, file: deploy/docker/pipeline.Dockerfile, target: "" }
+          - { name: airflow, file: deploy/docker/airflow.Dockerfile, target: "" }
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/abplatform-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
-
-      # The pipeline image (JDK + Spark) plus Trivy's ~1 GB Java DB for the
-      # library report do not fit in the runner's default free disk.
-      - name: Free runner disk space (pipeline image)
-        if: matrix.gate == 'os'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
 
       - uses: docker/setup-buildx-action@v3
 
@@ -71,19 +63,9 @@ jobs:
           image-ref: ${{ env.IMAGE }}:${{ github.sha }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          vuln-type: ${{ matrix.gate }}
+          vuln-type: os,library
+          trivyignores: .trivyignore
           exit-code: "1"
-          format: table
-
-      - name: Trivy report of the libraries not gated (pipeline image)
-        if: matrix.gate == 'os'
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          vuln-type: library
-          exit-code: "0"
           format: table
 
       - uses: docker/login-action@v3
@@ -120,13 +102,16 @@ jobs:
 
       - name: Pull the images built from this commit
         run: |
-          for i in assignment sink resultsapi pipeline; do
+          for i in assignment sink resultsapi pipeline airflow; do
             docker pull "$REGISTRY/abplatform-$i:$GITHUB_SHA"
             docker tag "$REGISTRY/abplatform-$i:$GITHUB_SHA" "abplatform/$i:dev"
           done
 
       - name: k3d cluster + Helm chart, dashboard and API checked through the ingress
         run: SKIP_BUILD=1 deploy/k3d-up.sh
+
+      - name: Airflow in the cluster imports the DAGs and runs a triggered run's tasks
+        run: deploy/k3d-airflow-check.sh
 
       - name: Cluster state on failure
         if: failure()

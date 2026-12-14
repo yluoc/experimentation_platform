@@ -3,8 +3,9 @@
 #
 # Profile "app" (used by `make demo`, deploy/demo.sh) adds the platform's own
 # services, built from deploy/docker/: assignment service, sink, results API
-# (serving the dashboard), Dagster webserver, and `pipeline`, a one-shot
-# container for the simulator / analysis steps. They use the database
+# (serving the dashboard), Airflow (also in profile "airflow") and `pipeline`, a
+# one-shot container for the dataset and replay steps (profiles "app" for the
+# build, "tools" for `run`). They use the database
 # $ABP_DEMO_DB (default abp_demo), so the demo never touches `abplatform`.
 name: abplatform
 
@@ -59,7 +60,7 @@ services:
     environment:
       KAFKA_BROKERS: redpanda:9092
     ports:
-      - "8080:8080"
+      - "8081:8080" # :8080 on the host is Airflow's (phase 13)
     depends_on:
       redpanda:
         condition: service_healthy
@@ -96,28 +97,60 @@ services:
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck: *no-shell-healthcheck
 
-  dagster:
-    profiles: [app]
-    image: abplatform/pipeline:dev
-    build: { context: .., dockerfile: deploy/docker/pipeline.Dockerfile }
-    environment: &pipeline-env
-      ABP_DATABASE_URL: postgres://abp:abp@postgres:5432/${ABP_DEMO_DB:-abp_demo}
-      ABP_DATA_ROOT: /data/events
-      # make demo registers the real datasets as imported experiments in
-      # Postgres, and Dagster reads the registry from there.
-      ABP_REGISTRY: postgres
-      ABP_RESULTS_ROOT: /data/runs/demo/pipeline
-      ABP_ALERT_WEBHOOK: ""
-      BROKERS: redpanda:9092
-    ports: ["3000:3000"]
-    volumes: ["demodata:/data"]
+  # Airflow (phase 13, DECISIONS.md D75, D78): `airflow standalone` (API server + UI on
+  # :8080, scheduler, DAG processor, triggerer) with the LocalExecutor; metadata in its
+  # own database on this Postgres (`airflow`; the demos use their own), created on first
+  # start. Started by
+  # `make airflow`, `make pipeline-demo` and `make demo`. The ABP_AIRFLOW_* variables
+  # point the DAGs at a run directory; the defaults are `make pipeline-demo`'s. Paths
+  # are relative to /opt/abplatform, where ../data is mounted as data/.
+  airflow:
+    profiles: [airflow, app]
+    image: abplatform/airflow:dev
+    build: { context: .., dockerfile: deploy/docker/airflow.Dockerfile }
+    # The host user (make exports AIRFLOW_UID), so files written under data/ are yours;
+    # the official image runs as any uid with gid 0.
+    user: "${AIRFLOW_UID:-50000}:0"
+    # The sink's group (distroless nonroot, 65532): make demo reads the sink's 0750/0640
+    # output in the demodata volume (mounted read-only).
+    group_add: ["65532"]
+    command: ["bash", "/opt/abplatform/deploy/airflow-start.sh"]
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://abp:abp@postgres:5432/${ABP_AIRFLOW_META_DB:-airflow}
+      ABP_AIRFLOW_META_DB: ${ABP_AIRFLOW_META_DB:-airflow}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+      # Local use only: every UI user is an admin, no login (simple auth manager).
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      ABP_AIRFLOW_ADMIN_URL: postgres://abp:abp@postgres:5432/postgres
+      ABP_DATABASE_URL: postgres://abp:abp@postgres:5432/${ABP_AIRFLOW_DB:-abplatform}
+      ABP_DATA_ROOT: ${ABP_AIRFLOW_DATA_ROOT:-data/runs/pipeline/data}
+      ABP_REGISTRY: ${ABP_AIRFLOW_REGISTRY:-data/runs/pipeline/experiments.json}
+      ABP_RESULTS_ROOT: ${ABP_AIRFLOW_RESULTS_ROOT:-data/runs/pipeline/pipeline}
+      ABP_ALERT_WEBHOOK: ${ABP_AIRFLOW_WEBHOOK:-}
+      ABP_PIPELINE_START: ${ABP_AIRFLOW_START:-2026-11-16}
+      ABP_PIPELINE_END: ${ABP_AIRFLOW_END:-2026-11-29}
+      ABP_FRESHNESS_MAX_LAG_HOURS: ${ABP_AIRFLOW_FRESHNESS_MAX_LAG_HOURS:-3}
+      ABP_SETTLE_SECONDS: ${ABP_AIRFLOW_SETTLE_SECONDS:-300}
+      ABP_DUCKDB_MEMORY_LIMIT: ${ABP_AIRFLOW_DUCKDB_MEMORY_LIMIT:-2GB}
+    ports: ["8080:8080"]
+    volumes: ["../data:/opt/abplatform/data", "demodata:/data:ro"]
     depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
 
   pipeline:
-    profiles: [tools]
+    profiles: [app, tools]
     image: abplatform/pipeline:dev
+    build: { context: .., dockerfile: deploy/docker/pipeline.Dockerfile }
     environment:
-      <<: *pipeline-env
+      ABP_DATABASE_URL: postgres://abp:abp@postgres:5432/${ABP_DEMO_DB:-abp_demo}
+      BROKERS: redpanda:9092
       ABP_RAW_DIR: /raw
     # The downloaded datasets (make datasets), read-only.
     volumes: ["demodata:/data", "../data/raw:/raw:ro"]

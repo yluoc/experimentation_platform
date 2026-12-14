@@ -25,7 +25,7 @@ tools: ## Install pinned Go tools (buf, protoc plugins, golangci-lint) into GOBI
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 .PHONY: up
-up: ## Start Postgres + Redpanda (+ Console on :8080) and wait until healthy
+up: ## Start Postgres + Redpanda (+ Console on :8081) and wait until healthy
 	$(COMPOSE) up -d --wait
 
 .PHONY: down
@@ -57,7 +57,7 @@ TEST_DATABASE_URL ?= postgres://abp:abp@localhost:5432/abplatform
 TEST_KAFKA_BROKERS ?= localhost:19092
 
 .PHONY: test
-test: test-go test-py test-dashboard ## Run all unit tests (integration tests skip without the stack)
+test: test-go test-py test-dashboard test-airflow ## Run all unit tests (integration tests skip without the stack; test-airflow needs Docker)
 
 .PHONY: test-go
 test-go:
@@ -161,37 +161,55 @@ validate-sim: ## Validation §1-§5: thousands of simulated experiments in memor
 	uv run python -m validation run --out $(VAL_OUT) --scale $(VAL_SCALE)
 
 .PHONY: validate-kafka
-validate-kafka: bins ## Validation §6: one experiment via Kafka -> sink -> Spark vs the fast path, same seed (needs `make up`)
+validate-kafka: bins ## Validation §6: one experiment via Kafka -> sink -> SQL engine vs the fast path, same seed (needs `make up`)
 	CONFIG=validation/configs/e2e.toml RUN=$(VAL_E2E_RUN) DATA=$(VAL_E2E_DATA) GROUP=abp-sink-validation \
 		deploy/simulate-e2e.sh
 	uv run python -m validation e2e --run $(VAL_E2E_RUN) --data $(VAL_E2E_DATA) \
 		--config validation/configs/e2e.toml --out $(VAL_OUT)
 
-# ---- phase 5: orchestration (Dagster) ----
-
-DAGSTER_DIR := $(abspath data/dagster)
-PIPE_RUN    ?= data/runs/pipeline
-PIPE_DB     ?= $(TEST_DATABASE_URL)
-PIPE_ENV     = DAGSTER_HOME=$(DAGSTER_DIR) ABP_DATA_ROOT=$(PIPE_RUN)/data \
-	ABP_REGISTRY=$(PIPE_RUN)/experiments.json ABP_RESULTS_ROOT=$(PIPE_RUN)/pipeline \
-	ABP_DATABASE_URL=$(PIPE_DB) ABP_ALERT_WEBHOOK=http://127.0.0.1:8765/
-
-.PHONY: dagster-home
-dagster-home:
-	@mkdir -p $(DAGSTER_DIR) && cp deploy/dagster.yaml $(DAGSTER_DIR)/dagster.yaml
-
-.PHONY: dagster
-dagster: dagster-home migrate ## Dagster UI on :3000 over PIPE_RUN=<run dir with data/ and experiments.json> (needs `make up`)
-	$(PIPE_ENV) uv run dagster dev -m orchestration.definitions -p 3000
+# ---- alerts ----
 
 .PHONY: webhook
 webhook: ## Alert webhook stub on :8765, appending alerts to data/alerts.jsonl
-	uv run python -m orchestration.webhook --port 8765 --out data/alerts.jsonl
+	uv run python -m pipeline.webhook --port 8765 --out data/alerts.jsonl
+
+# ---- phase 13: orchestration (Airflow 3; DECISIONS.md D72, D75, D78) ----
+
+export AIRFLOW_UID := $(shell id -u)
+AIRFLOW_COMPOSE = $(COMPOSE) --profile airflow
+AIRFLOW_OUT := docs/results/v2/airflow-pipeline
+
+.PHONY: airflow
+airflow: ## Airflow on http://localhost:8080 (standalone, LocalExecutor) over ABP_AIRFLOW_* (default: the pipeline-demo run; needs `make up`)
+	@mkdir -p data
+	deploy/migrate.sh
+	$(AIRFLOW_COMPOSE) up -d --build --wait airflow
+	@echo "Airflow UI: http://localhost:8080/  (DAGs abplatform_daily, abplatform_late_data)"
 
 .PHONY: backfill
-backfill: dagster-home migrate ## Run the daily job for START..END plus every later materialized day (needs `make up`)
+backfill: ## abplatform_daily for the UTC days START..END via `airflow backfill create`, plus every later analysed day (NO_CASCADE=1: not); waits (needs `make airflow`)
 	@test -n "$(START)" -a -n "$(END)" || { echo "usage: make backfill START=YYYY-MM-DD END=YYYY-MM-DD"; exit 1; }
-	$(PIPE_ENV) uv run python -m orchestration backfill --start $(START) --end $(END)
+	deploy/airflow-backfill.sh $(START) $(END)
+
+.PHONY: pipeline-demo
+pipeline-demo: bins ## 14 simulated days with late data through Airflow -> docs/results/v2/airflow-pipeline (needs `make up`)
+	$(AIRFLOW_COMPOSE) build -q airflow
+	@mkdir -p $(AIRFLOW_OUT)
+	@{ echo "# Phase 13 pipeline demo, produced by: make pipeline-demo (deploy/pipeline-demo.sh)"; \
+	   echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo '-dirty')"; \
+	   echo "# cpu: $$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')  logical cpus: $$(nproc)"; \
+	   echo "# Airflow in docker compose (airflow standalone, LocalExecutor); results in database abp_pipeline_demo"; \
+	} > $(AIRFLOW_OUT)/run.txt
+	set -o pipefail; deploy/pipeline-demo.sh 2>&1 | tee -a $(AIRFLOW_OUT)/run.txt
+
+.PHONY: test-airflow
+test-airflow: ## DAG import test + dag.test() tests in the Airflow image (the Postgres one runs if `make up` is)
+	$(AIRFLOW_COMPOSE) build -q airflow
+	@pg=$$($(COMPOSE) ps --status running -q postgres); \
+	db=$${pg:+-e ABP_TEST_DATABASE_URL=postgres://abp:abp@postgres:5432/abplatform}; \
+	[ -n "$$pg" ] || echo "test-airflow: Postgres is not running; the pipeline_runs integration test will skip"; \
+	$(AIRFLOW_COMPOSE) run --rm --no-deps -T $$db airflow \
+	  bash -c "cd /opt/airflow/tests && python -m pytest -q -p no:cacheprovider"
 
 .PHONY: run-assignment
 run-assignment: ## Run the assignment service against the compose Postgres (admin :8090, gRPC :9090)
@@ -247,30 +265,26 @@ lint-py:
 	uv run ruff format --check .
 
 # ---------------------------------------------------------------- phase 7: demo, images, Kubernetes, CI
-IMAGES      := assignment sink resultsapi pipeline
+IMAGES      := assignment sink resultsapi pipeline airflow
 TRIVY_ARGS  ?= --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
 NIGHTLY_OUT := data/validation-nightly
 
 .PHONY: demo
-demo: ## Whole platform on docker compose: the 3 real datasets (make datasets first) through Kafka + Dagster, print the dashboard URL
+demo: ## Whole platform on docker compose: the 3 real datasets (make datasets first) through Kafka + Airflow, print the dashboard URL
 	deploy/demo.sh
 
 .PHONY: demo-down
 demo-down: ## Stop the demo's app containers (Postgres/Redpanda keep running; `make down` stops them)
-	$(COMPOSE) --profile app stop assignment sink resultsapi dagster
+	$(COMPOSE) --profile app stop assignment sink resultsapi airflow
 
 .PHONY: images
-images: ## Build the service images abplatform/{assignment,sink,resultsapi,pipeline}:dev
+images: ## Build the service images abplatform/{assignment,sink,resultsapi,pipeline,airflow}:dev
 	$(COMPOSE) --profile app build
 
 .PHONY: scan
-scan: ## Trivy scan of the images (fixable HIGH/CRITICAL fail; pipeline image: OS packages only, D51)
-	@fail=0; for i in assignment sink resultsapi; do echo "== trivy: abplatform/$$i:dev"; \
+scan: ## Trivy scan of the images (fixable HIGH/CRITICAL fail, OS packages and libraries; D51)
+	@fail=0; for i in assignment sink resultsapi pipeline airflow; do echo "== trivy: abplatform/$$i:dev"; \
 		trivy image $(TRIVY_ARGS) abplatform/$$i:dev || fail=1; done; \
-	echo "== trivy: abplatform/pipeline:dev, OS packages (gating)"; \
-	trivy image $(TRIVY_ARGS) --pkg-types os abplatform/pipeline:dev || fail=1; \
-	echo "== trivy: abplatform/pipeline:dev, libraries (report only: jars bundled in the PySpark wheel, D51)"; \
-	trivy image $(TRIVY_ARGS) --pkg-types library --exit-code 0 abplatform/pipeline:dev; \
 	exit $$fail
 
 .PHONY: k3d-up
@@ -327,11 +341,11 @@ datasets: ## Download (kagglehub; KAGGLE_API_TOKEN or ~/.kaggle) + verify SHA-25
 	uv run python -m datasets profile criteo_uplift --sample 0.05
 
 .PHONY: datasets-check
-datasets-check: bins ## Direct-mode replay -> Spark analysis vs the pandas reference, per dataset -> docs/results/datasets/check_*.txt
+datasets-check: bins ## Direct-mode replay -> SQL analysis vs the pandas reference, per dataset -> docs/results/v2/datasets/check_*.txt
 	deploy/datasets-check.sh
 
 .PHONY: datasets-kafka
-datasets-kafka: bins topics ## Kafka-mode replay -> sink -> analysis; must equal direct mode -> docs/results/datasets/kafka_vs_direct_*.txt (needs `make up`)
+datasets-kafka: bins topics ## Kafka-mode replay -> sink -> analysis; must equal direct mode -> docs/results/v2/datasets/kafka_vs_direct_*.txt (needs `make up`)
 	deploy/datasets-kafka.sh
 
 .PHONY: datasets-replay-bench
@@ -345,3 +359,19 @@ datasets-realchecks: ## Placebo A/A, semi-synthetic lift recovery, delta vs boot
 .PHONY: datasets-fixtures
 datasets-fixtures: ## Regenerate the ~1,000-row CI fixtures in datasets/fixtures/ (Hillstrom: real sample; others synthetic)
 	uv run python -m datasets fixtures
+
+.PHONY: parity-report
+parity-report: bins ## SQL engine vs the golden v1 outputs (testdata/golden/analysis) -> docs/results/v2/parity-golden.txt
+	@mkdir -p docs/results/v2
+	ABP_PARITY_REPORT=docs/results/v2/parity-golden.txt uv run pytest -q analysis/tests/test_sql_golden.py
+	@cat docs/results/v2/parity-golden.txt
+
+BENCH_DIRECT ?= data/runs/datasets/direct
+BENCH_RUNS   ?= 3
+.PHONY: bench-analysis
+bench-analysis: ## SQL analysis runtime and peak RSS on the real datasets (needs `make datasets-check NAMES="... criteo_uplift"` first) -> docs/results/v2/analysis-bench-sql.txt
+	uv run python -m analysis.bench --runs $(BENCH_RUNS) --out docs/results/v2/analysis-bench-sql.txt \
+	  --case hillstrom $(BENCH_DIRECT)/hillstrom/events data/datasets/hillstrom/registry.json 2026-11-16 \
+	  --case cookie_cats $(BENCH_DIRECT)/cookie_cats/events data/datasets/cookie_cats/registry.json 2026-11-22 \
+	  --case criteo_uplift-s0.05 $(BENCH_DIRECT)/criteo_uplift-s0.05/events data/datasets/criteo_uplift-s0.05/registry.json 2026-11-16 \
+	  --case criteo_uplift $(BENCH_DIRECT)/criteo_uplift/events data/datasets/criteo_uplift/registry.json 2026-11-16

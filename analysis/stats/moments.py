@@ -1,6 +1,6 @@
 """Means, variances and covariances from sufficient statistics.
 
-The Spark layer reduces each (experiment, variant, metric) group to plain sums:
+The SQL engine reduces each (experiment, variant, metric) group to plain sums:
 ``n, S_y = ΣY, S_yy = ΣY², ...``. These helpers turn sums into the sample
 moments every test needs.
 

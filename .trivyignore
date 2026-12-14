@@ -1,0 +1,9 @@
+# Trivy findings accepted on purpose; each with the reason (DECISIONS.md D51).
+# Read by `make scan` (trivy uses .trivyignore in the working directory) and by the
+# images workflow (trivyignores).
+
+# setuptools 70.3.0 "PackageIndex path traversal": reported for the setuptools that
+# pip vendors (pip/_vendor/vendor.txt) in the Airflow image. pip vendors only
+# pkg_resources; setuptools/package_index.py, the vulnerable module, is not in the
+# image (checked in phase 14). Every pip release up to 26.3.1 vendors the same.
+CVE-2025-47273

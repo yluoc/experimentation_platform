@@ -44,7 +44,7 @@ def test_register_is_idempotent_and_read_only(pg_url):
         "FROM variants WHERE experiment_id = 902",
     ) == ("control:[0,1500) treatment:[1500,10000)")
     # The registry the pipeline reads (ABP_REGISTRY=postgres) has the metric lists.
-    from orchestration import registry
+    from pipeline import registry
 
     specs = {s.key: s for s in registry.load(registry.POSTGRES, pg_url)}
     assert specs["cookie_cats"].metrics == ("active_d7", "active_d1", "gamerounds")
