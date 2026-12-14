@@ -226,12 +226,30 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 - `PASS`: the CI's harmful bound is within `δ` (non-inferiority shown).
 - `INCONCLUSIVE`: anything else (not enough data to rule out a δ regression).
 
-**Implementation (phase 3).** Two layers, as the brief requires:
+**Implementation (v2: DuckDB SQL + numpy).** The split is "rows and closed-form arithmetic in SQL; distribution functions and iterative methods in Python" (D74, phase 12). [`analysis/sqlengine.py`](../analysis/sqlengine.py) runs six plain `.sql` files in order, in one DuckDB session per run date:
 
-- `analysis/sql/` (DuckDB, run by `analysis/sqlengine.py`; PySpark until phase 14, D70) reads `data/{exposures,metrics}/date=*/hour=*/*.parquet`; it never reads `late/` or `*.tmp`. It dedupes each topic by `event_id`, keeping the copy with the earliest `(ingest_ts, partition, offset)`, and builds the exposure table: `t0`, the first variant, and `t_conflict`. It then sums each raw metric per unit and UTC day from `t0`, and accumulates the sums over days. The output is one row per (experiment, variant, metric, as-of day) with `n` and the sums. Every snapshot uses only events before its own end, so the run for day D reproduces what the run for any earlier day would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
-- `analysis/stats/` is pure numpy/scipy, one module per formula, and each has a reference test. `analysis/results.py` turns the sufficient statistics into results rows.
-- A run for date D writes `results/date=D/suffstats.parquet` and `results/date=D/results.parquet` for every as-of day from the start to D, plus `summary.json`. It also upserts the results into the Postgres `results` table, keyed on (experiment, variant, metric, as_of_date) (migration `0002_results.sql`).
-- Experiment definitions come from a registry document, `experiments.json` (`analysis/spec.py`): ids, variants and weights, start and stop times, primary metric, guardrails and `pre_days`. The simulator writes it, and phase 5 will build it from Postgres.
+| Stage | What it computes |
+|---|---|
+| `00_inputs.sql` | parameter tables: the registry (experiments, variants, weights, windows, `pre_days`) and the metric catalogue from `analysis/metrics.py` |
+| `01_events.sql` | reads `data/{exposures,metrics}/date=*/hour=*/*.parquet` (never `late/` or `*.tmp`), prunes `date=` partitions to the run's range, dedupes by `event_id` keeping the earliest `(ingest_ts, partition, offset)` |
+| `02_exposure_table.sql` | per (experiment, unit): first exposure `t0`, its variant, the first conflicting exposure `t_conflict` |
+| `03_unit_metrics.sql` | per unit and as-of day: cumulative raw metrics from `t0`, and the pre-period covariates |
+| `04_suffstats.sql` | per (experiment, variant, metric, as-of day): `n, ΣY, ΣY², ΣX, ΣX², ΣXY` |
+| `05_scorecard.sql` | means, Welch effect, SE and df for mean metrics; delta-method ratio, SE and relative lift for ratio metrics; test statistics; SRM χ² |
+
+Python ([`analysis/results.py`](../analysis/results.py) over [`analysis/stats/`](../analysis/stats/)) then adds only what SQL can't: t/normal quantiles and CDFs, the χ² survival function, CUPED's θ and adjusted variance, the mSPRT mixture and its running minimum across looks, and Benjamini–Hochberg. Those use the SQL sums, never rows.
+
+- **Outputs.** A run for date D writes `results/date=D/suffstats.parquet`, `results.parquet` and `summary.json` for every as-of day from the start to D, and upserts Postgres `results`, keyed on (experiment, variant, metric, as_of_date). Every snapshot uses only events before its own end, so the run for D reproduces what any earlier run would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
+- **Metric catalogue.** `analysis/metrics.py` defines each metric's kind (mean or ratio), its raw events, its `direction` (phase 15) and whether it is heavy-tailed. The pricing metrics (phase 17) are examples of each kind. `booking_conversion` (bookings/quotes) and `cancellation_rate` (cancellations/bookings) are ratio metrics, `fare_per_trip` is a neutral ratio, and `revenue_per_rider` is a heavy-tailed mean.
+- **Registry.** Experiment definitions come from `experiments.json` (the simulator writes one) or from Postgres (`ABP_REGISTRY=postgres`, built from `experiments` and `variants`; D38). Imported experiments and those created through the admin API carry their `metrics` list.
+- **How it's checked.** `analysis/stats` is the oracle: every formula has a scipy/statsmodels or closed-form test, and the SQL output is compared against it (`analysis/tests/test_sql_stages.py`, `test_pricing_metrics.py`). Golden files frozen from the v1 Spark engine pin the full output: 7 cases, largest relative difference 1.71e-12 ([parity-golden.txt](results/v2/parity-golden.txt)). On the real datasets, the SQL engine matches an independent pandas/scipy analysis of the raw CSVs on every field ([v2/datasets/](results/v2/datasets/)).
+
+**History (v1, phases 3–11).** The first engine was PySpark 3.5: Spark DataFrames for dedupe, the exposure table and the sufficient statistics, with the same numpy library on top, because the original brief named PySpark 3.5 (D28). Phase 12 replaced it with the SQL stages above, and phase 14 removed Spark, the JRE and Dagster, after both engines had been run side by side (D70, D74, D79). The reasons, measured:
+- **Runtime.** Full Criteo (14.68M events) took 155.4 s on Spark and 6.7 s on DuckDB, on one machine ([analysis-bench.txt](results/v2/analysis-bench.txt)).
+- **Image size and findings.** The `pipeline` image went from 2.1 GB to 997 MB. Its fixable HIGH/CRITICAL library findings went from 83 to 0, all of them in jars bundled in the PySpark wheel ([before-after.md](results/v2/before-after.md)).
+- **Readability.** Each stage is a SQL file a reviewer can read on its own.
+
+What was given up is horizontal scale. DuckDB runs on one node, and full Criteo peaks at 7.69 GiB without a memory limit (2.25 GiB and 19.1 s with a 2 GB limit, [analysis-bench-memlimit.txt](results/v2/analysis-bench-memlimit.txt)). The stages are plain enough SQL to port to Spark SQL or a warehouse, but that port is untested (D70). The formulas above did not change between v1 and v2.
 
 ## 10. Failure modes
 
@@ -274,7 +292,7 @@ The simulator ([`simulator/`](../simulator/)) produces traffic with **known grou
 - **Faults** (all seeded): `--drop-treatment-exposures` (drop non-control exposures), `--duplicate-rate` (same `event_id` delivered twice, up to 60 s apart), `--late-rate` (ingest delay `U(0, 2 × lateness)`, so about half of them land in `late/`), `--cross-variant-units` (an extra exposure in another variant, later in the window).
 - **Output:** events go to `sink/cmd/emit` as tab-separated lines. It encodes the real Protobuf events and either produces them to Kafka with record timestamp = simulated arrival time, or writes Parquet directly through the sink's own `batch` package (D22). Both write identical schema and placement; `sink/cmd/pqcheck` verifies either tree against `ground_truth.json`.
 
-## 13. Orchestration (phase 5; Airflow since phase 13)
+## 13. Orchestration
 
 Two Apache Airflow 3 DAGs ([`airflow/dags/`](../airflow/dags/)) run the analysis. They are thin wrappers: every step is a plain function in [`pipeline/`](../pipeline/), with no Airflow imports, tested without Airflow (D72, D78). v1 ran the same steps as Dagster assets; the decisions that carried over keep their numbers (D34–D39).
 
@@ -315,6 +333,17 @@ abplatform_late_data (every 30 min): stale dates from pipeline_runs ─► trigg
 - **Alerts.** Every failed check, and every unexpected task error (failure callback), is POSTed as JSON to `ABP_ALERT_WEBHOOK`. Locally that is the stub in `pipeline/webhook.py`, which appends to a file. A failed POST is logged and never fails the run.
 - **Registry.** `ABP_REGISTRY` is either an `experiments.json` or `postgres`, built from `experiments` and `variants` (D38).
 - **Running it.** Airflow runs from its own image built on the official slim `apache/airflow` image (D75, D79), with the LocalExecutor and its metadata in its own Postgres database. Compose runs `airflow standalone` on :8080; Helm runs the scheduler, API server and DAG processor (§15).
+
+- **Monitoring.** The results API exports the newest run's status and time from `pipeline_runs` as Prometheus gauges. `PipelineRunFailed` and `ResultsStale` alert on them (§18). Airflow itself isn't scraped.
+- **Measured.** In `make demo`, registering the experiments plus one DAG run takes 28 s, against 95 s for the v1 Dagster job ([before-after.md](results/v2/before-after.md)). On k3d, a run for one day took 35 s from `begin` to `finish` ([k3d-demo.txt](results/v2/monitoring/k3d-demo.txt)).
+
+**History (v1, phases 5–12).** The same steps ran as Dagster software-defined assets, with daily partitions, a late-data sensor and asset checks. Phase 13 moved them to Airflow 3, because the job descriptions this portfolio targets name Airflow (D72). Every step became a plain function in `pipeline/`, and the DAGs became thin wrappers (D72). Phase 14 removed Dagster after `pipeline compare` showed that the Airflow DAG and the CLI produce equal bytes on the same inputs (D78, D79). The behaviour carried over unchanged:
+- one full recompute per date (D27);
+- fingerprint-based late-data re-runs (D34);
+- the blocking and warning checks (D36);
+- atomic swaps (D39).
+
+The decision numbers D34–D39 still describe it.
 
 ## 14. Results API and dashboard (phase 6)
 

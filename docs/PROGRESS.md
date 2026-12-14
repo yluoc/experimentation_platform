@@ -674,21 +674,21 @@ The phase sections above describe the project as it was at the end of each phase
 - **Kept:** the simulator and `make validate` / `validate-nightly`, `make guardrail-bench` / `guardrail-demo`, every test that uses generated data, and the phase 2–6 results files as records.
 - **`make dashboard-e2e`** runs on the `make demo` database (`E2E_DATABASE_URL`, default `abp_demo`).
 
-## Phase 12–18 (v2): planned
+## Phase 12–18 (v2): done
 
-The project is re-scoped to v2: DuckDB SQL replaces PySpark, Airflow replaces Dagster, PySpark/JRE/Dagster leave the stack, and CUPED/mSPRT become "advanced" columns. The full plan, with each phase's definition of done, is in [PLAN_V2.md](PLAN_V2.md); the decisions are D70–D75. Nothing below is built yet. The "before" numbers measured at HEAD `67bd937` are in `results/v2/before/`.
+The project was re-scoped to v2: DuckDB SQL replaces PySpark, Airflow replaces Dagster, PySpark/JRE/Dagster leave the stack, and CUPED/mSPRT become "advanced" columns. The full plan, with each phase's definition of done, is in [PLAN_V2.md](PLAN_V2.md); the decisions are D70–D82. The "before" numbers measured at HEAD `67bd937` are in `results/v2/before/`. All seven phases are done (2026-12-14); each has its own section below.
 
-| Phase | What | Status |
+| Phase | What | How to check it |
 |---|---|---|
-| 12 | SQL analysis engine (DuckDB) and parity with the reference library and Spark | **done** (below) |
-| 13 | Airflow replaces Dagster (`pipeline/` + `airflow/dags/`, `pipeline_runs` table) | **done** (below) |
-| 14 | Remove PySpark and Dagster; images, compose, Helm, CI; before/after numbers | **done** (below) |
-| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | **done** (below) |
-| 16 | Observability on k3d: Prometheus, Grafana, alert rules, runbooks | planned |
-| 17 | Go module path fix and the pricing integration kit | planned |
-| 18 | README, docs and resume bullets with re-measured numbers | planned |
+| 12 | SQL analysis engine (DuckDB) and parity with the reference library and Spark | `make test-py`; `make parity-report`; `make datasets-check` |
+| 13 | Airflow replaces Dagster (`pipeline/` + `airflow/dags/`, `pipeline_runs` table) | `make test-airflow`; `make up && make pipeline-demo` |
+| 14 | Remove PySpark and Dagster; images, compose, Helm, CI; before/after numbers | `make images scan`; `make up && make demo`; [before-after.md](results/v2/before-after.md) |
+| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | `make test-dashboard`; `make dashboard-e2e` on the demo database |
+| 16 | Observability on k3d: Prometheus, Grafana, alert rules, runbooks | `make rules-check`; `make k3d-up monitoring-up k3d-demo alert-drill` |
+| 17 | Go module path fix and the pricing integration kit | `make proto-check lint test`; `make up && make pricing-demo`; `make pricing-aa` |
+| 18 | README, docs and resume bullets with re-measured numbers | `make docs-check` |
 
-Items moved here from "Notes for later", because a v2 phase resolves them:
+Items moved here from "Notes for later", resolved by the phase named:
 - **Phase 17:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10).
 - **Phase 15:** metric direction in the data model (phase 6 known issue, D43); the scorecard will colour by direction, not by sign. Screenshot 07 predates the wider CI-chart label column; phase 15 regenerates the screenshots with `make dashboard-e2e`.
 - **Phase 12:** the full-Criteo Spark runtime (214 s, phase 11 known issue) has no raw output file; `make bench-analysis` measures it.
@@ -1109,6 +1109,43 @@ make bench                                   # compare: python3 deploy/benchcmp.
 - **A calibration mistake, caught.** The first 200-seed run seeded rider `i` of run `s` with `rand.NewPCG(s, i)`. Consecutive seeds gave correlated streams, so the runs were not independent: the spread of the estimates was 5–14% below the reported SE, and cancellation looked conservative (FPR 1.5%). An independent numpy simulation of the same model showed the engine was right and the sim was wrong ([delta-check.txt](results/v2/pricing/delta-check.txt): SD/SE 1.016 and 0.980, CI coverage 0.944 and 0.956 over 3,000 replications). Riders are now seeded through SplitMix64 (`RiderRNG`), and the old output is kept, marked superseded.
 - **One calibration CI missed on seeds 1–200.** Booking conversion's coverage was 0.910 [0.861, 0.946]. The 400 fresh seeds (0.948) and the numpy check (0.944) both put it at 95%, so this is read as chance: eight CIs are reported per run, and one missing is not rare. `make pricing-aa` still reproduces the 200-seed file as the phase asked.
 - **The pricing calibration isn't in the nightly job.** It needs Go to build the sim and replay; the nightly job runs the Python A/A suite only.
+
+## Phase 18 (v2): docs refresh (done)
+
+### What's done
+- **README:** rewritten for v2.
+  - The summary, and the mermaid diagram with DuckDB SQL, Airflow and Prometheus/Grafana/Alertmanager.
+  - Results tables, every row linked to its raw file: platform (v2), the pricing kit's true vs measured effects and calibration, and the simulator's statistics validation. The v2 numbers include Spark vs SQL runtime, image size and findings before/after, demo time, SQL vs pandas parity, pricing, and alert timing.
+  - Quick start with `make pricing-demo`, the SDK's `go get` line, k3d with monitoring, and design highlights (metric direction, monitoring).
+  - Known limitations. Dropped the local module path, which v2 fixed. The image limitation now covers only what is left (the 1.85 GB Airflow image). The README at the start of phase 18 no longer listed metric direction or the 1.96 GB image, because phases 14–15 had already removed those. Added the new ones: no direct alert for the 06:00 SLO, the SQL engine's memory, no SDK tags yet, the synthetic demand model, and small calibration runs.
+- **`make docs-check`** (`deploy/docs_check.py`, in CI): every number in the README's results tables must appear in a file its row links to, at the precision shown. `k`/`M`/`%` scale the value, and a sum or ratio computed by hand fails. The tests (`validation/tests/test_docs_check.py`) cover rounding, suffixes, units such as "MB", a derived sum, a broken link, and a changed number. A README with 155.4 s edited to 154.9 s fails the check.
+- **DESIGN §9:** the v2 implementation (the six SQL stages, what Python adds, the metric catalogue, how it is checked), then the v1 PySpark engine as history, with why it was replaced and what was given up.
+- **DESIGN §13:** heading made version-neutral, with monitoring hooks and measured run times added, then Dagster kept as history.
+- **AI_USAGE:** the phase 17 entry, and a summary entry for v2 phases 12–18.
+- **RESUME_BULLETS:** three versions of one bullet (SDK first, SQL/correctness first, operations first), every number from the README tables.
+
+### Measured
+- `make docs-check`: `docs-check: README.md: 140 numbers in 26 rows`, `docs-check: ok`.
+
+  While writing the README it caught three numbers no file contains:
+  - "187/187", a sum over four files, now quoted per file;
+  - "7 cases", not stated in the file;
+  - "47 s", a difference of two timestamps.
+
+  The number of rows and numbers counted changes whenever the README does.
+
+### Tests (all pass)
+- `validation/tests/test_docs_check.py` (14 tests); `make lint test`.
+
+### How to run
+```bash
+make docs-check
+```
+
+### Known issues / left
+- `docs-check` checks only the README's results tables. Numbers in prose, in DESIGN and in RESUME_BULLETS are checked by hand against the same files.
+- A number that rounds to a value in the file passes even if it came from another line of the same file. The check proves the number exists in the linked output, not that it is the right line.
+- Prompt 9 (connecting the pricing kit to the user's other projects) was deferred by the owner and is not part of v2.
 
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.

@@ -191,6 +191,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 
 ### Phase 18: docs refresh
 
+**Status: done** (2026-12-14). `make docs-check` passes on the README; PROGRESS phase 18.
+
 - **README:** the summary, the mermaid diagram, the results table with the v2 numbers, quick start, design highlights and known limitations.
 - **`make docs-check`:** every number in the README results tables must appear in its linked raw file.
 - **DESIGN.md:** §9 and §13 rewritten for SQL and Airflow, with the v1 reasoning kept as history.

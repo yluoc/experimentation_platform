@@ -327,6 +327,10 @@ pricing-aa: ## Pricing kit calibration: 200-seed A/A (FPR) and A/B (CI coverage)
 
 PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.17.0
 
+.PHONY: docs-check
+docs-check: ## Every number in the README results tables appears in the docs/results file its row links to (deploy/docs_check.py)
+	python3 deploy/docs_check.py README.md
+
 .PHONY: rules-check
 rules-check: ## promtool check + unit tests of the chart's alert rules (deploy/monitoring/tests; Docker)
 	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" -w /deploy/monitoring/tests --entrypoint /bin/promtool $(PROMETHEUS_IMAGE) check rules ../../helm/abplatform/files/alerts.yaml

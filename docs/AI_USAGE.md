@@ -251,3 +251,30 @@ The true effects come from the demand model's closed form, not from the code tha
 | True effects | `model_test.go` checks the closed-form effects by Monte Carlo over 400k riders. `make pricing-demo` checks every CI against them. |
 | Calibration | 200 seeds (A/A false-positive rate, A/B coverage), then 400 fresh seeds, then an independent numpy simulation of the delta method on the same model (`delta-check.txt`). |
 | Mistakes caught by running it | **The first calibration was wrong, and the sim was at fault, not the engine.** Each rider was seeded with `rand.NewPCG(seed, i)`. Consecutive seeds then give correlated streams, so the 200 runs were not independent. Their spread was 5–14% below the reported SEs, and cancellation looked conservative (A/A false-positive rate 1.5%). It was found by comparing the spread of the 200 estimates with their SEs, and confirmed by the numpy check. Riders are now seeded through SplitMix64, and the old output is kept, marked superseded. With the fix, one CI still missed (booking conversion coverage 0.910 on seeds 1–200). It was not tuned away: 400 fresh seeds and the numpy check both put it at 95%. Other mistakes: the first pricing SQL test returned no rows, because the fixture's experiment id and unit type didn't match the registry; `write_topic` now takes both. Its exposures also fell after the experiment's stop time. `staticcheck` rejected `runtime.GOROOT` in the outside-module test, so it uses `exec.LookPath("go")`. Regenerated `proto/gen` files must be staged for `proto-check`, which diffs against the index. |
+
+## v2 phase 18, and v2 (phases 12–18) as a whole
+
+**Phase 18.** Written by Claude Code:
+- the README rewrite, DESIGN §9 and §13, the resume bullets, and the PROGRESS entries;
+- `deploy/docs_check.py`, its tests and the CI step.
+
+| Artifact | How it was verified |
+|---|---|
+| README numbers | `make docs-check`: all 140 numbers in the results tables are found in their linked raw files. A deliberately changed number (155.4 → 154.9) fails it. |
+| The checker itself | `test_docs_check.py`: rounding at the shown precision, `k`/`M`/`%`, units such as "MB" not read as a suffix, a hand-computed sum, a broken link, and a changed number. |
+| History sections and prose | Checked by hand against DECISIONS and the results files. Three motivations in the first draft of DESIGN's history were not in the record, and were replaced with what D28, D70 and D72 say: PySpark "chosen to scale past one machine", Airflow "what most data teams run", and Spark code "would not have ported". |
+| Mistakes caught | `docs-check` found three README numbers that no file contains: "187/187" (a sum over four files), "7 cases" and "47 s" (a difference of two timestamps). The first version of the checker read the "M" of "MB" as a million. Draft claims that went beyond the code were corrected: admin updates are `PUT`, not `PATCH`, and the first README wording said a neutral metric is "never called a win", which is more than the code checks (it is shown without a good/bad colour). |
+
+**v2 overall.** The human set the scope: the v2 prompts, the answers to PLAN_V2's open questions, and deferring prompt 9. They also asked for each phase to be committed. Claude Code wrote the code, tests and docs of phases 12–18. What made the work trustworthy was the same in every phase. Each claim was tied to a command and its raw output, and each component was checked against something independent:
+- the SQL engine against frozen Spark output and a pandas analysis of the raw data;
+- Airflow against the CLI, byte for byte;
+- the alerts against a real fired alert;
+- the pricing kit against closed-form true effects and an independent numpy simulation.
+
+The mistakes that mattered were caught by running things, not by reading code:
+- a paused DAG that scheduled no tasks;
+- lazily created counters that hid the first dead letter;
+- correlated simulation seeds that made a calibration look over-covered;
+- README numbers that no file contained.
+
+Each is recorded in its phase above.
