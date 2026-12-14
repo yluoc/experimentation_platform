@@ -1,70 +1,84 @@
 {
   "active_d1": {
+    "direction": "higher_is_better",
     "display": "Day-1 retention",
     "kind": "mean",
     "type": "proportion"
   },
   "active_d7": {
+    "direction": "higher_is_better",
     "display": "Day-7 retention",
     "kind": "mean",
     "type": "proportion"
   },
   "clicks": {
+    "direction": "higher_is_better",
     "display": "Clicks per user",
     "kind": "mean",
     "type": "count"
   },
   "conversion": {
+    "direction": "higher_is_better",
     "display": "Converted",
     "kind": "mean",
     "type": "proportion"
   },
   "conversion_per_visit": {
+    "direction": "higher_is_better",
     "display": "Conversions per visit",
     "kind": "ratio",
     "type": "ratio"
   },
   "ctr": {
+    "direction": "higher_is_better",
     "display": "Click-through rate",
     "kind": "ratio",
     "type": "ratio"
   },
   "gamerounds": {
+    "direction": "higher_is_better",
     "display": "Game rounds (14 days)",
     "kind": "mean",
     "type": "heavy_tailed"
   },
   "impressions": {
+    "direction": "higher_is_better",
     "display": "Impressions per user",
     "kind": "mean",
     "type": "count"
   },
   "latency_ms": {
+    "direction": "lower_is_better",
     "display": "Latency (ms)",
     "kind": "mean",
     "type": "count"
   },
   "latency_per_session": {
+    "direction": "lower_is_better",
     "display": "Latency per session",
     "kind": "ratio",
     "type": "ratio"
   },
   "revenue": {
+    "direction": "higher_is_better",
     "display": "Revenue per user",
     "kind": "mean",
     "type": "heavy_tailed"
   },
   "sessions": {
+    "direction": "higher_is_better",
     "display": "Sessions per user",
     "kind": "mean",
     "type": "count"
   },
   "spend": {
+    "direction": "higher_is_better",
     "display": "Spend per customer ($)",
     "kind": "mean",
     "type": "heavy_tailed"
   },
   "visit": {
+    "direction": "higher_is_better",
     "display": "Visited",
     "kind": "mean",
     "type": "proportion"

@@ -53,6 +53,30 @@ from analysis.stats.msprt import always_valid_p, tau2_from_pre_mean
 from analysis.stats.srm import SRM_ALPHA
 
 SQL_DIR = Path(__file__).parent / "sql"
+
+
+def sql_version() -> str:
+    """A short hash of the stage files (``analysis/sql/*.sql``, in name order):
+    which SQL produced a results row (provenance, migration 0007)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for f in sorted(SQL_DIR.glob("*.sql")):
+        h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:12]
+
+
+def provenance(run_date: dt.date, input_fingerprint: str | None = None) -> dict:
+    """The provenance columns of the results rows a run loads (analysis/store.py)."""
+    return {
+        "engine": "sql",
+        "engine_version": f"duckdb {duckdb.__version__}",
+        "sql_version": sql_version(),
+        "run_date": run_date.isoformat(),
+        "input_fingerprint": input_fingerprint,
+    }
+
+
 STAGES = sorted(p.name for p in SQL_DIR.glob("[0-9][0-9]_*.sql"))
 
 SUFFSTATS_COLUMNS = [

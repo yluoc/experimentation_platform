@@ -371,10 +371,14 @@ def _summary(d: Path, day, specs, all_specs, suff, res, timings) -> dict:
 
 
 def load(cfg: Config, day: dt.date) -> dict:
-    """Upsert results.parquet into the Postgres results table (analysis/store.py)."""
+    """Upsert results.parquet into the Postgres results table (analysis/store.py),
+    with provenance: the engine and SQL version, this run date and the input
+    fingerprint recorded by ``begin`` (migration 0007)."""
     d = cfg.run_dir(day)
     rows = read_rows(d / "results.parquet")
-    loaded = store.write_postgres(rows, cfg.database_url) if cfg.database_url else 0
+    inp = fingerprint.recorded(d / fingerprint.INPUTS_FILE)
+    prov = sqlengine.provenance(day, inp.fingerprint if inp else None)
+    loaded = store.write_postgres(rows, cfg.database_url, prov) if cfg.database_url else 0
     out = {"rows": len(rows), "postgres_rows": loaded, "database": bool(cfg.database_url)}
     store.write_json(out, d / "load.json")
     return out

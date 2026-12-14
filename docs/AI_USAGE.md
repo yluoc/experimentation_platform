@@ -207,3 +207,15 @@ The phase prompt asked for golden files in place of the Spark parity tests; the 
 | Images and scan | Sizes and Trivy output are in `results/v2/after/`. The one accepted finding (CVE-2025-47273, setuptools in pip's vendor list) was checked by listing pip's `_vendor` directory in the image: `setuptools/package_index.py` is not there. |
 | Helm | `make chart-check`, then `make k3d-up` on the upgraded phase 7 cluster and a DAG run triggered inside the scheduler pod ([v2/k3d.txt](results/v2/k3d.txt)). |
 | Mistakes caught by testing | k3d found three problems the compose runs had not. The first DAG run failed with a permission error: `/data/runs/pipeline` on the old volume belonged to the Dagster uid, so the results root moved to `/data/pipeline`. Switching the Airflow image to the slim base dropped `asyncpg`, and every Airflow pod crash-looped at start; the compose container was older, and the Airflow tests use SQLite, so neither had noticed. `test_postgres_metadata_drivers` now covers it. Last, re-importing a rebuilt `:dev` image never restarted the pods, so `k3d-up.sh` now puts each image's ID in the pod template. A first draft of before-after numbers for the full Airflow base had no raw file; it was re-measured into `after/airflow-base.txt` before being quoted. |
+
+## v2 phase 15: metric direction, provenance, v2 scorecard
+
+Written by Claude Code: the `direction` field and catalogue upsert, migration 0007, the API fields and provenance block, the scorecard, Advanced and provenance components, their tests, the Playwright number check, and D80.
+
+| Artifact | How it was verified |
+|---|---|
+| Direction and verdict | One rule in Go (`verdict`) and TypeScript (`verdict`), each with a full table test. `TestDirectionAndProvenance` runs it on Postgres with a higher-is-better, a lower-is-better and an uncatalogued metric. |
+| Provenance | `test_e2e.py` loads real rows and reads the columns and `metric_catalog` back from Postgres. The demo database was checked with `psql`: every row has the run's fingerprint, and it matches the `pipeline_runs` row. |
+| Numbers on the page | `e2e/data.spec.ts` reads the `results` table with `psql`, not through the API it checks, and compares every number shown for the three datasets. |
+| Mistakes caught by testing | The first API version computed the verdict before the numbers were scanned, so every verdict was "inconclusive"; the Postgres test caught it. Rows without provenance fell through to "the newest run" as their producing run; the test for pre-0007 rows caught that too. Playwright could not import `format.ts` (JSON import), so the formatters moved to `numfmt.ts`, shared by the page and the test. |
+

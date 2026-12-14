@@ -13,7 +13,7 @@ image:
 # Newest file in assignment/migrations (without .sql). Services wait for it in
 # an init container; `make chart-check` fails if it is out of date.
 migrations:
-  latest: 0006_pipeline_runs
+  latest: 0007_metric_catalog
 
 postgres:
   image: postgres:16.16

@@ -11,11 +11,13 @@ import math
 import os
 import subprocess
 import uuid
+from pathlib import Path
 
 import pytest
 
 from analysis import __main__ as cli
-from analysis import store
+from analysis import sqlengine, store
+from analysis.metrics import METRICS
 from simulator import __main__ as sim_cli
 
 CONFIG = """
@@ -197,15 +199,29 @@ def test_postgres_load_is_idempotent(run, tmp_path):
     psql(base, f"CREATE DATABASE {name}")
     url = base.rsplit("/", 1)[0] + "/" + name
     try:
-        sql = cli.__file__.rsplit("/analysis/", 1)[0] + "/assignment/migrations/0002_results.sql"
-        subprocess.run(
-            ["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", sql],
-            check=True,
-            capture_output=True,
-        )
-        assert store.write_postgres(rows, url) == len(rows)
-        assert store.write_postgres(rows, url) == len(rows)  # re-run replaces, no duplicates
+        migrations = Path(cli.__file__).resolve().parents[1] / "assignment" / "migrations"
+        for sql in sorted(migrations.glob("*.sql")):
+            subprocess.run(
+                ["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", str(sql)],
+                check=True,
+                capture_output=True,
+            )
+        prov = sqlengine.provenance(dt.date(2026, 1, 20), "fp-test")
+        assert store.write_postgres(rows, url) == len(rows)  # no provenance: NULLs
+        assert store.write_postgres(rows, url, prov) == len(rows)  # re-run replaces, no duplicates
         assert int(psql(url, "SELECT count(*) FROM results")) == len(rows)
+        # Provenance on every row, and the whole catalogue with its directions (0007).
+        got = psql(
+            url,
+            "SELECT DISTINCT engine, engine_version, sql_version, run_date, input_fingerprint "
+            "FROM results",
+        ).strip()
+        assert got == "|".join(str(prov[c]) for c in store.PROVENANCE_COLUMNS)
+        cat = dict(
+            line.split("|")
+            for line in psql(url, "SELECT metric, direction FROM metric_catalog").split()
+        )
+        assert cat == {m.name: m.direction for m in METRICS.values()}
         r = next(
             r
             for r in rows

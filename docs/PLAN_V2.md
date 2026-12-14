@@ -136,6 +136,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 
 ### Phase 15: results schema, API and dashboard for v2
 
+**Status: done** (2026-12-14). PROGRESS phase 15; D80.
+
 **Changes:**
 - **Metric direction:** `direction` (`higher_is_better | lower_is_better | neutral`) in `analysis/metrics.py`, replacing `harmful`, so there is one field. A metric catalogue table in Postgres (migration `0007_metric_catalog.sql`) is loaded from that one source.
 - **Results API:** adds direction, engine/version provenance and the input fingerprint. Fields are added, never renamed.

@@ -275,3 +275,82 @@ func TestAdminProxy(t *testing.T) {
 		t.Errorf("backend down: %d", got)
 	}
 }
+
+// TestDirectionAndProvenance covers the phase 15 fields: metric_direction and
+// verdict on rows and headlines (from metric_catalog), the provenance columns,
+// and the provenance block with the producing and the newest pipeline run.
+func TestDirectionAndProvenance(t *testing.T) {
+	pool := fixture(t)
+	exec(t, pool, `INSERT INTO metric_catalog (metric, kind, numerator, denominator, direction, tolerance, display, type)
+		VALUES ('sessions', 'mean', 'sessions', NULL, 'higher_is_better', 0.02, 'Sessions per user', 'count'),
+		       ('latency_per_session', 'ratio', 'latency_ms', 'sessions', 'lower_is_better', 0.02, 'Latency per session', 'ratio')`)
+	exec(t, pool, `UPDATE results SET engine = 'sql', engine_version = 'duckdb 2.0.1', sql_version = 'abc123def456',
+		run_date = '2026-11-18', input_fingerprint = 'fp-18' WHERE experiment_id = 1 AND as_of_date = '2026-11-18'`)
+	exec(t, pool, `INSERT INTO pipeline_runs (run_date, input_fingerprint, engine, started_at, finished_at, status, run_id,
+		trigger, input_files, input_bytes) VALUES
+		('2026-11-18', 'fp-18', 'sql', '2026-11-19T02:00:00Z', '2026-11-19T02:01:00Z', 'success', 'scheduled__1', 'scheduled', 4, 100),
+		('2026-11-18', 'fp-old', 'sql', '2026-11-19T01:00:00Z', '2026-11-19T01:01:00Z', 'success', 'manual__0', 'manual', 3, 90)`)
+	exec(t, pool, `INSERT INTO pipeline_runs (run_date, input_fingerprint, engine, started_at, status, run_id, trigger,
+		input_files, input_bytes, error) VALUES ('2026-11-19', 'fp-19', 'sql', '2026-11-19T06:00:00Z', 'failed',
+		'late__1', 'late_data', 5, 120, 'freshness')`)
+	c := newClient(t, Config{Pool: pool, SQLFilesURL: "https://example.test/sql"})
+
+	var res ResultsResponse
+	if c.get("/api/experiments/1/results", &res) != 200 {
+		t.Fatal("results")
+	}
+	// Every treatment CI (CUPED basis) is above 0: good for a higher-is-better
+	// metric, bad for a lower-is-better one, "changed" without a catalogue row.
+	want := map[string][2]string{
+		"sessions": {HigherIsBetter, "good"}, "latency_per_session": {LowerIsBetter, "bad"}, "ctr": {"", "changed"},
+	}
+	for _, r := range res.Rows {
+		w := want[r.Metric]
+		dir := ""
+		if r.MetricDirection != nil {
+			dir = *r.MetricDirection
+		}
+		wantVerdict := w[1]
+		if r.IsControl {
+			wantVerdict = "inconclusive" // no comparison on the control row
+		}
+		if dir != w[0] || r.Verdict != wantVerdict {
+			t.Errorf("%s/%s: direction %q verdict %q, want %q %q", r.Metric, r.Variant, dir, r.Verdict, w[0], wantVerdict)
+		}
+		if r.Engine == nil || *r.Engine != "sql" || *r.EngineVersion != "duckdb 2.0.1" || *r.SQLVersion != "abc123def456" ||
+			r.RunDate == nil || r.RunDate.Format(time.DateOnly) != "2026-11-18" || *r.InputFingerprint != "fp-18" {
+			t.Errorf("%s/%s provenance: %v %v %v %v %v", r.Metric, r.Variant, r.Engine, r.EngineVersion, r.SQLVersion,
+				r.RunDate, r.InputFingerprint)
+		}
+	}
+	p := res.Provenance
+	if p.WindowStart.Format(time.DateOnly) != "2026-11-16" || p.WindowEnd.Format(time.DateOnly) != "2026-11-18" ||
+		*p.Engine != "sql" || *p.SQLVersion != "abc123def456" || *p.InputFingerprint != "fp-18" ||
+		p.SQLFiles != "https://example.test/sql" {
+		t.Errorf("provenance: %+v", p)
+	}
+	if b := p.ProducedBy; b == nil || b.RunID != "scheduled__1" || b.Status != "success" || b.FinishedAt == nil ||
+		b.RunDate.Format(time.DateOnly) != "2026-11-18" {
+		t.Errorf("produced_by: %+v", b)
+	}
+	if l := p.LastRun; l == nil || l.RunID != "late__1" || l.Status != "failed" || l.Error != "freshness" ||
+		l.FinishedAt != nil || l.Trigger != "late_data" {
+		t.Errorf("last_run: %+v", l)
+	}
+
+	// Rows loaded before phase 15: no provenance, no producing run; the newest run still shows.
+	var old ResultsResponse
+	if c.get("/api/experiments/1/results?as_of=2026-11-17", &old) != 200 {
+		t.Fatal("results 11-17")
+	}
+	if p := old.Provenance; p.Engine != nil || p.RunDate != nil || p.ProducedBy != nil || p.LastRun == nil ||
+		p.WindowEnd.Format(time.DateOnly) != "2026-11-17" {
+		t.Errorf("provenance of pre-0007 rows: %+v", p)
+	}
+
+	// Headlines carry the verdict too.
+	var s Summary
+	if c.get("/api/experiments/1", &s) != 200 || len(s.Headline) != 1 || s.Headline[0].Effect.Verdict != "good" {
+		t.Errorf("headline verdict: %+v", s.Headline)
+	}
+}

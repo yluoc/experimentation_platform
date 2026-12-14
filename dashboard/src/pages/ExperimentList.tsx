@@ -62,7 +62,7 @@ function Headline({ s }: { s: Summary }) {
         <div key={h.variant}>
           {metricLabel(h.metric)}
           {s.headline.length > 1 && <> · {h.variant}</>}:{" "}
-          <span className={`sig-${h.effect.direction}`}>{pct(h.effect.rel_effect)}</span>{" "}
+          <span className={`verdict-${h.effect.verdict ?? "inconclusive"}`}>{pct(h.effect.rel_effect)}</span>{" "}
           <span className="muted">
             [{pct(h.effect.rel_ci_low)}, {pct(h.effect.rel_ci_high)}]
           </span>

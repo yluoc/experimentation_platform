@@ -683,7 +683,7 @@ The project is re-scoped to v2: DuckDB SQL replaces PySpark, Airflow replaces Da
 | 12 | SQL analysis engine (DuckDB) and parity with the reference library and Spark | **done** (below) |
 | 13 | Airflow replaces Dagster (`pipeline/` + `airflow/dags/`, `pipeline_runs` table) | **done** (below) |
 | 14 | Remove PySpark and Dagster; images, compose, Helm, CI; before/after numbers | **done** (below) |
-| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | planned |
+| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | **done** (below) |
 | 16 | Observability on k3d: Prometheus, Grafana, alert rules, runbooks | planned |
 | 17 | Go module path fix and the pricing integration kit | planned |
 | 18 | README, docs and resume bullets with re-measured numbers | planned |
@@ -911,6 +911,48 @@ bash docs/results/v2/after/measure_after.sh   # re-measure make test and make de
 - **One accepted Trivy finding** in the `airflow` image (CVE-2025-47273, D51).
 - **CI hasn't run on this tree:** nothing is committed or pushed.
 - **Remaining `spark|dagster|jre|jdk` hits** outside DECISIONS, PROGRESS, PLAN_V2, AI_USAGE and earlier results are v1 labels next to v1-measured numbers (README, DESIGN, VALIDATION, DATASET_RESULTS, RESUME_BULLETS, CLAUDE.md). Code, configs, scripts and workflows have none.
+
+## Phase 15 (v2): results schema, API and dashboard (done)
+
+### What's done
+- **Metric direction (D80):** `direction` (`higher_is_better | lower_is_better | neutral`) replaces `harmful` in `analysis/metrics.py`. Guardrails derive their harmful side from it (`metrics.harmful`), and a neutral metric can't be a guardrail. `dashboard/src/metrics.json` carries it too.
+- **Migration 0007** (`0007_metric_catalog.sql`; Helm `migrations.latest` updated):
+  - the `metric_catalog` table, upserted from `analysis/metrics.py` in the same transaction as every results load;
+  - provenance columns on `results`: `engine`, `engine_version`, `sql_version` (a hash of `analysis/sql/*.sql`), `run_date` and `input_fingerprint`. The pipeline's `load` stamps the run's fingerprint; the CLI leaves it NULL.
+- **Results API:**
+  - Every row adds `metric_direction`, `verdict` (good, bad, changed, inconclusive) and the provenance fields; headlines add `effect.verdict`.
+  - `GET …/results` adds a `provenance` block: the as-of window, engine and SQL version, the `pipeline_runs` row that wrote the rows, the newest pipeline run, and the SQL link (`SQLFilesURL`).
+  - Nothing is renamed: `effect.direction` is still the CI's sign.
+- **Dashboard:**
+  - The scorecard leads with control mean, treatment mean, relative lift, CI with a CI bar, and p (raw estimate), coloured by direction (↑/↓ marks the metric's direction).
+  - A collapsed Advanced section holds the CUPED lift, CI and p, the variance reduction, always-valid p, BH-adjusted p and the decision basis. It still says "CUPED not applicable" (D62).
+  - A collapsed "How this was computed" panel. The SRM banner still blocks. The list colours the headline lift by verdict, and the forest plot uses the same colours.
+- **Playwright** `e2e/data.spec.ts`: for the three real datasets it reads the `results` table with `psql` and the page, and compares every number shown (means, lift, CI, p).
+
+### Measured
+- **`make dashboard-e2e`** on the `make demo` database: 7 passed, 1 skipped (the auto-kill screenshot needs `make guardrail-demo`). The scorecard numbers equal the table: Hillstrom 8 rows / 40 numbers, Cookie Cats 3 / 15, Criteo 3 / 15 ([v2/dashboard-e2e.txt](results/v2/dashboard-e2e.txt)).
+- **`make demo`:** 158 s, with provenance on every row (engine `sql`, `duckdb 2.0.1`, SQL version `833c0fa99692`, run date 2026-11-22, the run's fingerprint) and 14 catalogue rows.
+
+### Screenshots (new)
+- `docs/screenshots/12-v2-scorecard-direction.png`: Hillstrom, direction colours and CI bars.
+- `docs/screenshots/13-v2-advanced-section.png`: the Advanced section open.
+- `docs/screenshots/14-v2-how-computed.png`: Criteo with the provenance panel open.
+- Regenerated: `09`, `10`, `11` (Cookie Cats now opens Advanced to show "CUPED not applicable").
+
+### Tests (all pass)
+- `make test`: Python 186 passed / 11 skipped, Vitest 51 (`Scorecard.test.tsx`: direction colouring, API direction over the catalogue, the Advanced section, CUPED n/a; `Provenance.test.tsx`), Airflow image 9.
+- `make test-integration`: Python 197 passed; Go `resultsapi` `TestDirectionAndProvenance` (every new field, the producing and newest runs, rows without provenance) and `TestVerdict`; `analysis/tests/test_e2e.py` checks the provenance and the catalogue in Postgres.
+
+### How to run
+```bash
+make up && make demo          # loads the datasets with provenance
+make dashboard-e2e            # smoke, number check, screenshots -> docs/screenshots/
+curl -s localhost:8091/api/experiments/900/results | jq '.provenance, .rows[0].metric_direction, .rows[0].verdict'
+```
+
+### Known issues / left
+- Rows loaded before migration 0007 have no provenance; the panel says so.
+- The main table shows the raw estimate while the guardrail badge uses the decision basis (CUPED where it applies), so their colours can differ (D80).
 
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.

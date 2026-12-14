@@ -59,7 +59,7 @@ def run(a) -> dict:
     d = sqlengine.write_run(con, a.out, a.date, r, summary)
     loaded = 0
     if not a.no_postgres:
-        loaded = store.write_postgres(r.results, a.database_url)
+        loaded = store.write_postgres(r.results, a.database_url, sqlengine.provenance(a.date))
     print(
         f"analysis {a.date}: {len(specs)} experiments, {len(r.suffstats)} suffstats rows, "
         f"{len(r.results)} results rows -> {d}"

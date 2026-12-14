@@ -850,3 +850,23 @@ Each entry: context → options → decision → consequence. Newest last.
   - `pyproject.toml` lost dagster, dagster-webserver and pyspark, and `uv.lock` went from 101 packages to 43 ([after/deps.txt](results/v2/after/deps.txt)). CI no longer installs a JDK. The pipeline image fell from 2.1 GB to 997 MB, and every image is gated on libraries (D51).
   - The golden files are frozen v1 output. An intended change to the SQL output (a new column, a fixed bug) has to regenerate them deliberately, which needs the v1 engine from git history, or a reviewed edit of the JSON. That is the cost of not keeping Spark.
   - Numbers measured with Spark in earlier phases (validation §6, the phase 11 dataset checks, the phase 7 demo) stay in their files, labelled v1 where the docs quote them. Measured before and after numbers are in [before-after.md](results/v2/before-after.md).
+
+## D80. Metric direction, run provenance and the v2 scorecard (phase 15)
+
+- **Context:** the v1 scorecard coloured a lift by its sign, because the data model had no "which way is good". Guardrails had a separate `harmful` field. The v2 plan makes CUPED and mSPRT "advanced" (D73), and asks the dashboard to say how its numbers were computed.
+- **Options:**
+  - **Direction:** (a) add `direction` next to `harmful`; (b) replace `harmful` with `direction` and derive the guardrail's harmful side from it.
+  - **Catalogue in Postgres:** (a) seed rows in the migration; (b) the migration creates the table and every results load upserts it from `analysis/metrics.py`.
+  - **Provenance:** (a) look up the run by `computed_at` in `pipeline_runs`; (b) stamp each results row with the engine, DuckDB version, a hash of `analysis/sql/*.sql`, the run date and the input fingerprint.
+  - **Main table:** (a) keep the CUPED toggle; (b) raw estimates only, CUPED in a collapsed section.
+- **Decision:** (b) in each case.
+  - `direction` is one of `higher_is_better | lower_is_better | neutral`, and `metrics.harmful(m)` derives the guardrail side. A neutral metric cannot be a guardrail (spec validation).
+  - The catalogue upsert runs in the same transaction as the results load, so the rows and the directions the API joins to them never disagree, and no SQL file repeats the catalogue.
+  - `(run_date, input_fingerprint)` identifies the `pipeline_runs` row that wrote a results row. The CLI loads leave the fingerprint NULL, and rows loaded before migration 0007 have no provenance; the API says so (null) rather than guessing.
+  - The API adds `metric_direction`, `verdict` (good, bad, changed, inconclusive) and the provenance fields. It renames nothing: `effect.direction` keeps its v1 meaning (the CI's sign).
+  - The scorecard leads with the raw estimate, because that is what the SQL engine computes in closed form and the reference library checks. The decision basis (CUPED where it applies) still drives the guardrail verdict and BH, and is shown under Advanced.
+- **Consequence:**
+  - A lift is green when it is good, so a latency drop is green and a CTR drop is red. Neutral metrics (pricing's fare per trip, phase 17) show "changed" in blue.
+  - The main table and the guardrail badge can disagree in colour when the raw CI includes 0 but the CUPED one does not. The badge is the decision; the table is the raw estimate.
+  - `make dashboard-e2e` compares every number on the scorecard of the three real datasets with the `results` table read by `psql` ([v2/dashboard-e2e.txt](results/v2/dashboard-e2e.txt)).
+

@@ -8,8 +8,12 @@ analysis metric is either
 - ``ratio``: ``Σ numerator / Σ denominator`` over units, both per-unit sums
   (e.g. CTR = clicks / impressions), analysed with the delta method.
 
-A metric's ``harmful`` direction and ``tolerance`` are used when an
-experiment lists it as a guardrail. ``display`` is the dashboard label and
+A metric's ``direction`` says which way is good (``higher_is_better``,
+``lower_is_better`` or ``neutral``; phase 15). The dashboard colours a lift by it,
+and a guardrail's harmful side is derived from it (:func:`harmful`), so there is
+one field. ``tolerance`` is the guardrail non-inferiority margin. The same
+catalogue is upserted into the Postgres ``metric_catalog`` table on every load
+(migration 0007, ``analysis/store.py``). ``display`` is the dashboard label and
 ``type`` says what the per-unit value is (``count``, ``proportion`` (0/1 per
 unit), ``heavy_tailed`` mean, or ``ratio``).
 
@@ -45,7 +49,7 @@ class Metric:
     kind: str  # "mean" | "ratio"
     numerator: str  # raw metric (the outcome itself for mean metrics)
     denominator: str | None = None
-    harmful: str | None = None  # "increase" | "decrease"
+    direction: str = "higher_is_better"  # higher_is_better | lower_is_better | neutral
     tolerance: float = 0.02  # guardrail non-inferiority margin (relative)
     display: str = ""
     type: str = "count"  # count | proportion | heavy_tailed | ratio
@@ -54,26 +58,24 @@ class Metric:
 METRICS: dict[str, Metric] = {
     m.name: m
     for m in (
-        Metric("sessions", "mean", "sessions", harmful="decrease", display="Sessions per user"),
-        Metric(
-            "impressions", "mean", "impressions", harmful="decrease", display="Impressions per user"
-        ),
-        Metric("clicks", "mean", "clicks", harmful="decrease", display="Clicks per user"),
+        Metric("sessions", "mean", "sessions", display="Sessions per user"),
+        Metric("impressions", "mean", "impressions", display="Impressions per user"),
+        Metric("clicks", "mean", "clicks", display="Clicks per user"),
         Metric(
             "revenue",
             "mean",
             "revenue",
-            harmful="decrease",
             display="Revenue per user",
             type="heavy_tailed",
         ),
-        Metric("latency_ms", "mean", "latency_ms", harmful="increase", display="Latency (ms)"),
+        Metric(
+            "latency_ms", "mean", "latency_ms", direction="lower_is_better", display="Latency (ms)"
+        ),
         Metric(
             "ctr",
             "ratio",
             "clicks",
             "impressions",
-            harmful="decrease",
             display="Click-through rate",
             type="ratio",
         ),
@@ -82,17 +84,16 @@ METRICS: dict[str, Metric] = {
             "ratio",
             "latency_ms",
             "sessions",
-            harmful="increase",
+            direction="lower_is_better",
             display="Latency per session",
             type="ratio",
         ),
         # Real datasets (phase 11): Hillstrom, Cookie Cats, Criteo uplift.
-        Metric("visit", "mean", "visit", harmful="decrease", display="Visited", type="proportion"),
+        Metric("visit", "mean", "visit", display="Visited", type="proportion"),
         Metric(
             "conversion",
             "mean",
             "conversion",
-            harmful="decrease",
             display="Converted",
             type="proportion",
         ),
@@ -100,7 +101,6 @@ METRICS: dict[str, Metric] = {
             "spend",
             "mean",
             "spend",
-            harmful="decrease",
             display="Spend per customer ($)",
             type="heavy_tailed",
         ),
@@ -109,7 +109,6 @@ METRICS: dict[str, Metric] = {
             "ratio",
             "conversion",
             "visit",
-            harmful="decrease",
             display="Conversions per visit",
             type="ratio",
         ),
@@ -117,7 +116,6 @@ METRICS: dict[str, Metric] = {
             "active_d1",
             "mean",
             "active_d1",
-            harmful="decrease",
             display="Day-1 retention",
             type="proportion",
         ),
@@ -125,7 +123,6 @@ METRICS: dict[str, Metric] = {
             "active_d7",
             "mean",
             "active_d7",
-            harmful="decrease",
             display="Day-7 retention",
             type="proportion",
         ),
@@ -133,7 +130,6 @@ METRICS: dict[str, Metric] = {
             "gamerounds",
             "mean",
             "gamerounds",
-            harmful="decrease",
             display="Game rounds (14 days)",
             type="heavy_tailed",
         ),
@@ -151,6 +147,8 @@ DEFAULT_METRICS: tuple[str, ...] = (
     "latency_per_session",
 )
 
+DIRECTIONS: tuple[str, ...] = ("higher_is_better", "lower_is_better", "neutral")
+
 RATIO_PAIRS: tuple[tuple[str, str], ...] = tuple(
     sorted({(m.numerator, m.denominator) for m in METRICS.values() if m.denominator is not None})
 )
@@ -160,13 +158,52 @@ for _m in METRICS.values():
     assert (_m.kind == "ratio") == (_m.denominator is not None), _m.name
     assert _m.display and _m.type in ("count", "proportion", "heavy_tailed", "ratio"), _m.name
     assert (_m.type == "ratio") == (_m.kind == "ratio"), _m.name
+    assert _m.direction in DIRECTIONS, _m.name
+
+
+def harmful(m: Metric) -> str | None:
+    """The guardrail's harmful change: ``decrease`` for higher-is-better metrics,
+    ``increase`` for lower-is-better ones, None for neutral metrics (which cannot
+    be guardrails; analysis/spec.py rejects them)."""
+    return {"higher_is_better": "decrease", "lower_is_better": "increase"}.get(m.direction)
 
 
 def catalog() -> dict[str, dict[str, str]]:
-    """Display name, type and kind of every metric (dashboard/src/metrics.json)."""
+    """Display name, type, kind and direction of every metric (dashboard/src/metrics.json)."""
     return {
-        m.name: {"display": m.display, "type": m.type, "kind": m.kind} for m in METRICS.values()
+        m.name: {"display": m.display, "type": m.type, "kind": m.kind, "direction": m.direction}
+        for m in METRICS.values()
     }
+
+
+# Columns of the Postgres metric_catalog table (migration 0007), in order.
+CATALOG_COLUMNS: tuple[str, ...] = (
+    "metric",
+    "kind",
+    "numerator",
+    "denominator",
+    "direction",
+    "tolerance",
+    "display",
+    "type",
+)
+
+
+def catalog_rows() -> list[dict]:
+    """One metric_catalog row per metric (loaded by analysis/store.py)."""
+    return [
+        {
+            "metric": m.name,
+            "kind": m.kind,
+            "numerator": m.numerator,
+            "denominator": m.denominator,
+            "direction": m.direction,
+            "tolerance": m.tolerance,
+            "display": m.display,
+            "type": m.type,
+        }
+        for m in METRICS.values()
+    ]
 
 
 if __name__ == "__main__":  # python -m analysis.metrics > dashboard/src/metrics.json

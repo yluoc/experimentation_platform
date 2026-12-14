@@ -34,3 +34,4 @@ Raw output of every command whose numbers are quoted in the docs. Each file star
 | `v2/parity-golden.txt` | `make parity-report` since phase 14: the SQL engine vs the golden files frozen from v1 Spark | DECISIONS D79 |
 | `v2/analysis-bench-sql.txt` | `make bench-analysis` since phase 14 (SQL engine only) | PROGRESS phase 14 |
 | `v2/validation/e2e.{txt,json}` | `make validate-kafka VAL_OUT=docs/results/v2/validation` (§6 with the SQL engine) | VALIDATION §6, PROGRESS phase 14 |
+| `v2/dashboard-e2e.txt` | `make dashboard-e2e` on the `make demo` database (scorecard numbers vs the `results` table, screenshots 09–14) | PROGRESS phase 15, DECISIONS D80 |

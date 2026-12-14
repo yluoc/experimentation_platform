@@ -220,7 +220,7 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 
 **Multiple metrics.** Raw p-values are always shown. Benjamini–Hochberg is available across *secondary* metrics only. The primary metric is pre-registered (`experiments.primary_metric`). Guardrails are never adjusted.
 
-**Guardrails.** Each guardrail metric has a harmful direction (e.g. `latency_ms` up is bad) and a tolerance `δ` (relative, e.g. 2%). Using the 95% CI of the relative lift, oriented so that harm is negative:
+**Guardrails.** Each guardrail metric has a harmful direction, derived since phase 15 from the metric's `direction` in `analysis/metrics.py` (e.g. `latency_ms` is `lower_is_better`, so up is bad; a `neutral` metric cannot be a guardrail) and a tolerance `δ` (relative, e.g. 2%). Using the 95% CI of the relative lift, oriented so that harm is negative:
 
 - `FAIL`: the CI lies entirely on the harmful side of 0 (a significant regression).
 - `PASS`: the CI's harmful bound is within `δ` (non-inferiority shown).
@@ -330,7 +330,7 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
 |---|---|
 | `GET /api/experiments` | every experiment: status, owner, layer, dates, days running, trust, freshness, banner flag, primary-metric headline per treatment variant |
 | `GET /api/experiments/{id}` | one list entry |
-| `GET /api/experiments/{id}/results?as_of=` | the scorecard rows of one as-of date (default newest), the list of dates, trust of that date |
+| `GET /api/experiments/{id}/results?as_of=` | the scorecard rows of one as-of date (default newest), the list of dates, trust of that date; since phase 15 each row also has `metric_direction`, `verdict` and its provenance (`engine`, `engine_version`, `sql_version`, `run_date`, `input_fingerprint`), and the response a `provenance` block (window, the producing and the newest `pipeline_runs` row, a link to `analysis/sql/`) |
 | `GET /api/experiments/{id}/timeseries?metric=` | per day and treatment variant: n, raw and CUPED relative effect with CI, p-value, always-valid p, SRM flag (default metric: the primary) |
 | `GET /api/experiments/{id}/health` | trust, freshness, newest `computed_at`, expected split (variants table), exposed units per variant per day with daily new units and shares, SRM p per day |
 
@@ -341,7 +341,7 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
 - **Dashboard** ([`dashboard/`](../dashboard/), React + TS + Vite + Recharts), three hash routes:
   - **List:** status, owner, start, days running, primary-metric lift with CI (coloured if significant, struck through if untrusted), trust badge (OK / SRM / stale / checks pending / no results).
   - **Detail:** header (owner, layer, dates, primary metric, guardrails, hypothesis), red banner (D42), and three tabs:
-    - *Scorecard:* as-of selector; tables for primary, secondary (with BH p) and guardrail (with verdict) metrics: control mean, treatment mean, relative lift, CI, p, always-valid p; a CUPED toggle that adds the variance reduction (D43); a forest plot of the CIs with guardrails in their own panel.
+    - *Scorecard* (v2, phase 15, D80): as-of selector; tables for primary, secondary and guardrail (with verdict) metrics: control mean, treatment mean, relative lift, CI with a CI bar, p, all from the raw estimate; the lift is coloured by the metric's direction (good / bad / changed / inconclusive). A collapsed **Advanced** section holds the CUPED estimate and variance reduction, the always-valid p and the BH-adjusted p (and says "CUPED not applicable" without pre-period data, D62); a forest plot of the CIs; a collapsed **How this was computed** panel. (v1 had a CUPED toggle on the main table, D43.)
     - *Time series:* cumulative lift with its CI band per day, and naive vs always-valid p-values on a log scale against α, with a sentence on what daily peeking would have concluded.
     - *Health:* new units per variant per day, observed vs expected split at the newest date, and new units / day share / SRM p per day.
   - **Admin:** experiments from the admin API with start / stop / ramp; create-experiment form (layer, owner, metrics, guardrails, variants with weights, allocation, targeting JSON); create layer. Errors show the service's status and message (409 for unsafe ramps).
