@@ -12,9 +12,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"abplatform/sdk/eval"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // fakeSink is the in-memory producer used by tests.

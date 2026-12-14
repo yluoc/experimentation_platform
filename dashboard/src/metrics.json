@@ -11,6 +11,18 @@
     "kind": "mean",
     "type": "proportion"
   },
+  "booking_conversion": {
+    "direction": "higher_is_better",
+    "display": "Booking conversion (bookings / quotes)",
+    "kind": "ratio",
+    "type": "ratio"
+  },
+  "cancellation_rate": {
+    "direction": "lower_is_better",
+    "display": "Cancellation rate (cancellations / bookings)",
+    "kind": "ratio",
+    "type": "ratio"
+  },
   "clicks": {
     "direction": "higher_is_better",
     "display": "Clicks per user",
@@ -32,6 +44,12 @@
   "ctr": {
     "direction": "higher_is_better",
     "display": "Click-through rate",
+    "kind": "ratio",
+    "type": "ratio"
+  },
+  "fare_per_trip": {
+    "direction": "neutral",
+    "display": "Fare per completed trip ($)",
     "kind": "ratio",
     "type": "ratio"
   },
@@ -62,6 +80,12 @@
   "revenue": {
     "direction": "higher_is_better",
     "display": "Revenue per user",
+    "kind": "mean",
+    "type": "heavy_tailed"
+  },
+  "revenue_per_rider": {
+    "direction": "higher_is_better",
+    "display": "Revenue per rider ($)",
     "kind": "mean",
     "type": "heavy_tailed"
   },

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // group is a compiled TargetingGroup. A condition on an attribute the unit

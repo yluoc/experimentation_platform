@@ -22,9 +22,9 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"abplatform/replay"
-	"abplatform/sink/batch"
-	"abplatform/sink/eventline"
+	"github.com/yluoc/experimentation_platform/replay"
+	"github.com/yluoc/experimentation_platform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/eventline"
 )
 
 func main() {

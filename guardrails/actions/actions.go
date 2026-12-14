@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	"abplatform/guardrails/engine"
+	"github.com/yluoc/experimentation_platform/guardrails/engine"
 )
 
 // Action kinds recorded in guardrail_actions.action.

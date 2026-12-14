@@ -30,8 +30,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"abplatform/assignment/ramp"
-	"abplatform/assignment/store"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/assignment/store"
 )
 
 // maxBody bounds request bodies.

@@ -1,0 +1,22 @@
+# SUPERSEDED: first run, with rider streams rand.NewPCG(seed, i). Consecutive seeds gave correlated
+# streams, so the 200 runs were not independent (spread of estimates 5-14% below the reported SEs;
+# cancellation_rate looked conservative). Fixed with RiderRNG (SplitMix64); see aa_fpr.txt.
+
+# python -m validation.pricing_aa --seeds 200 --riders 10000 --out docs/results/v2/pricing
+# date: 2026-12-14T10:39:54Z; 324 s; per run: pricing-sim -mode lines -> replay -mode parquet -> SQL engine (analysis.sqlengine)
+# 10000 riders per run, 50/50, arrivals over 3 days; scored as of 2026-03-04
+
+A/A (200 seeds, both arms on the default rule): false-positive rate at α = 0.05
+metric                 FPR [exact 95% CI]           hits
+revenue_per_rider      0.030 [0.011, 0.064]         6/200
+booking_conversion     0.050 [0.024, 0.090]         10/200
+fare_per_trip          0.030 [0.011, 0.064]         6/200
+cancellation_rate      0.015 [0.003, 0.043]         3/200
+SRM (p < 0.001)        0.005 [0.000, 0.028]         1/200
+
+A/B (200 seeds, treatment rule): 95% CI coverage of the true effect
+metric                            truth coverage [exact 95% CI]      hits
+revenue_per_rider         +0.0080 (rel) 0.955 [0.916, 0.979]         191/200
+booking_conversion        -0.0200 (abs) 0.945 [0.904, 0.972]         189/200
+fare_per_trip             +0.0800 (rel) 0.975 [0.943, 0.992]         195/200
+cancellation_rate         +0.0000 (abs) 0.985 [0.957, 0.997]         197/200

@@ -1021,6 +1021,95 @@ make rules-check                       # promtool, no cluster needed
   - `pipeline_runs` rows stuck in `running` aren't alerted on (`abp_pipeline_runs{status="running"}` shows them on the dashboard).
 - **Alert labels:** during a results API rollout both pods report the pipeline gauges, so an alert can briefly carry two `pod` labels. The dashboard aggregates them away; the alerts don't.
 
+## Phase 17 (v2): public module path and the pricing integration kit (done)
+
+### What's done
+- **Module path (D10, D82):** every Go module is now `github.com/yluoc/experimentation_platform/<dir>`, and the SDK is at `…/sdk/go`. The rename covers module declarations, imports, `go.work`, `buf.gen.yaml` `go_package` (regenerated `proto/gen`), the Dockerfiles and the lint config. No runtime code changed.
+  - `sdk/go/outside_test.go` (`TestOutsideModuleImport`): writes a throwaway module outside the workspace with `replace` lines to `proto` and `sdk/go`, then runs it with `GOWORK=off`. It compiles a snapshot, calls `GetVariant` and `client.New`, and must print the same assignments as the same code in the module.
+  - `sdk/go/README.md`: the `go get` line, a usage example, and the tag scheme (`proto/vX.Y.Z`, `sdk/go/vX.Y.Z`). No tags are pushed yet.
+- **Admin API `metrics`:** `POST /experiments` and `PUT /experiments/{id}` accept `metrics`, the analysis metric list that imported experiments already had (migration 0005). It must include the primary metric and the guardrails, and is frozen once the experiment starts.
+- **Pricing metrics** (`analysis/metrics.py`):
+
+  | Metric | Kind | Direction |
+  |---|---|---|
+  | `booking_conversion` | bookings/quotes | higher is better |
+  | `fare_per_trip` | fare/trips | neutral |
+  | `revenue_per_rider` | mean | higher is better, heavy-tailed |
+  | `cancellation_rate` | cancellations/bookings | lower is better (the guardrail) |
+
+  `analysis/tests/test_pricing_metrics.py` runs the SQL engine on 600 seeded riders. It checks the Welch and delta-method results against scipy and `analysis.stats`, plus the directions and roles.
+- **[docs/INTEGRATION_PRICING.md](INTEGRATION_PRICING.md):** the contract for `surge_rule_v1`. It covers the unit (`rider_id`), the layer, the payload schema (`schema_version`, rule, base fare, per km, surge cap, uplift), when to call `GetVariant` (at fare quote, before pricing) and the metric events. It also gives the no-config fallback (today's rule, no exposure) and how to read the scorecard.
+- **[examples/pricing-sim](../examples/pricing-sim/)**: its own module, built with `GOWORK=off` as a consumer would.
+  - **Kafka mode:** the real `client`, `kafkasink` and `track`.
+  - **Lines mode:** a local snapshot that writes event lines for `replay -mode parquet`.
+  - **Demand model:** seeded, with closed-form true effects. Treatment fares are ×1.08, and booking probability is −2 pp independent of the fare. The true effects are +8% fare per trip, −2 pp conversion, +0.80% revenue per rider and 0 on cancellation. `model_test.go` checks them by Monte Carlo over 400k riders.
+- **`make pricing-demo`** (`deploy/pricing-demo.sh`):
+  1. Creates a fresh `abp_pricing` database, with `surge_rule_v1` and an A/A experiment `surge_rule_aa` in a second layer, through the admin API.
+  2. Runs the sim with 40,000 riders through the SDK and Kafka.
+  3. Waits for sink lag 0, then triggers the DAG for today.
+  4. Checks every CI against the true effect, and SRM.
+- **`make pricing-aa`** (`validation/pricing_aa.py`): N seeds of sim → `replay -mode parquet` → SQL engine. It reports the A/A false-positive rate and the A/B CI coverage, each with an exact CI. `validation/pricing_delta_check.py` is an independent numpy check of the same model.
+
+### Measured
+- **Bench after the rename** ([v2/module-path/benchcmp.txt](results/v2/module-path/benchcmp.txt), raw [bench.txt](results/v2/module-path/bench.txt)), against [phase1-bench.txt](results/phase1-bench.txt):
+  - one-core benchmarks within −3.1% to +3.1% (`GetVariant` at 100 experiments 54.06 → 55.75 ns);
+  - propagation p50 14.58 ms, p99 17.47 ms (was 13.99 / 15.77).
+
+  The parallel benchmarks were 20–44% faster in the new run. The code is identical, so that is machine state between the two days, not the rename.
+- **`make pricing-demo`** ([v2/pricing/demo.txt](results/v2/pricing/demo.txt)), 40,000 riders, SRM p = 0.347, all checks passed:
+
+  | Metric | True | Measured | 95% CI |
+  |---|---|---|---|
+  | `booking_conversion` | −2.00 pp | −2.15 pp | [−2.72, −1.57] pp |
+  | `fare_per_trip` | +8.00% | +8.43% | [+7.07%, +9.78%] |
+  | `revenue_per_rider` | +0.80% | +0.48% | [−2.18%, +3.14%] |
+  | `cancellation_rate` | 0 | −0.28 pp | [−0.90, +0.34] pp |
+
+  The A/A experiment's four CIs all contain 0 (SRM p = 0.726).
+- **Calibration, seeds 1–200** ([aa_fpr.txt](results/v2/pricing/aa_fpr.txt), per-run rows in [aa_runs.csv](results/v2/pricing/aa_runs.csv)), 10,000 riders per run, 339 s:
+
+  | Metric | A/A false-positive rate | A/B CI coverage |
+  |---|---|---|
+  | `revenue_per_rider` | 0.060 [0.031, 0.102] | 0.945 [0.904, 0.972] |
+  | `booking_conversion` | 0.070 [0.039, 0.115] | 0.910 [0.861, 0.946] |
+  | `fare_per_trip` | 0.060 [0.031, 0.102] | 0.950 [0.910, 0.976] |
+  | `cancellation_rate` | 0.055 [0.028, 0.096] | 0.945 [0.904, 0.972] |
+
+  SRM failures: 0.005 [0.000, 0.028]. Every false-positive-rate CI contains 0.05.
+- **Calibration, 400 fresh seeds 201–600** ([seeds-201-600/aa_fpr.txt](results/v2/pricing/seeds-201-600/aa_fpr.txt)), 676 s. It was run because seeds 1–200 put booking conversion's coverage CI below 0.95.
+
+  | Metric | A/A false-positive rate | A/B CI coverage |
+  |---|---|---|
+  | `revenue_per_rider` | 0.062 [0.041, 0.091] | 0.940 [0.912, 0.961] |
+  | `booking_conversion` | 0.058 [0.037, 0.085] | 0.948 [0.921, 0.967] |
+  | `fare_per_trip` | 0.035 [0.019, 0.058] | 0.960 [0.936, 0.977] |
+  | `cancellation_rate` | 0.048 [0.029, 0.073] | 0.953 [0.927, 0.971] |
+
+  SRM failures: 0.003 [0.000, 0.014]. Every false-positive-rate CI contains 0.05, and every coverage CI contains 0.95.
+- **Independent check of the delta method** ([delta-check.txt](results/v2/pricing/delta-check.txt)): numpy only, the same demand model, 3,000 replications of 5,000 riders per arm. Conversion: SD/SE 1.016, coverage 0.944 [0.936, 0.952]. Cancellation: SD/SE 0.980, coverage 0.956 [0.948, 0.963].
+- **Superseded:** the first 200-seed run had correlated seeds ([aa_fpr_correlated_seeds.txt](results/v2/pricing/aa_fpr_correlated_seeds.txt); see Known issues).
+
+### Tests (all pass)
+- `TestOutsideModuleImport` (sdk/go), `TestMetrics` (assignment/store, Postgres), `examples/pricing-sim` (`go test -race`, in `make test-go`; lint in `make lint-go`).
+- `analysis/tests/test_pricing_metrics.py` (6 tests); `test_sql_stages.py` with the new `write_topic` keywords.
+- `make proto-check`, `make lint` and `make test` (Go; Python 192 passed, 11 skipped; Vitest 51; Airflow 9).
+
+### How to run
+```bash
+make up && make pricing-demo                 # -> docs/results/v2/pricing/demo.txt, dashboard on :8091
+make pricing-aa                              # 200 seeds -> docs/results/v2/pricing/aa_fpr.txt (~6 min)
+uv run python -m validation.pricing_delta_check   # independent numpy check
+cd examples/pricing-sim && GOWORK=off go test ./...
+make bench                                   # compare: python3 deploy/benchcmp.py docs/results/phase1-bench.txt <new>
+```
+
+### Known issues / left
+- **No release tags yet.** `go get` from outside the repo resolves a pseudo-version of the default branch until `sdk/go/v0.1.0` and `proto/v0.1.0` are tagged. Tagging is an outward-facing step, left to the owner.
+- **The Kafka demo runs on today's date.** The SDK's Kafka records carry the wall clock, and the sink files events more than 48 h older than that into `late/`. A historical demo would need an event-time option in the SDK's producer.
+- **A calibration mistake, caught.** The first 200-seed run seeded rider `i` of run `s` with `rand.NewPCG(s, i)`. Consecutive seeds gave correlated streams, so the runs were not independent: the spread of the estimates was 5–14% below the reported SE, and cancellation looked conservative (FPR 1.5%). An independent numpy simulation of the same model showed the engine was right and the sim was wrong ([delta-check.txt](results/v2/pricing/delta-check.txt): SD/SE 1.016 and 0.980, CI coverage 0.944 and 0.956 over 3,000 replications). Riders are now seeded through SplitMix64 (`RiderRNG`), and the old output is kept, marked superseded.
+- **One calibration CI missed on seeds 1–200.** Booking conversion's coverage was 0.910 [0.861, 0.946]. The 400 fresh seeds (0.948) and the numpy check (0.944) both put it at 95%, so this is read as chance: eight CIs are reported per run, and one missing is not rare. `make pricing-aa` still reproduces the 200-seed file as the phase asked.
+- **The pricing calibration isn't in the nightly job.** It needs Go to build the sim and replay; the nightly job runs the Python A/A suite only.
+
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
 - The Playwright smoke test could run in CI against `make demo`'s stack.

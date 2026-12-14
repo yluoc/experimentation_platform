@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"abplatform/guardrails/detect"
-	"abplatform/guardrails/engine"
+	"github.com/yluoc/experimentation_platform/guardrails/detect"
+	"github.com/yluoc/experimentation_platform/guardrails/engine"
 )
 
 // defaultChecks mirrors the default rows of migration 0004.

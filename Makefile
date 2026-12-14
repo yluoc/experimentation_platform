@@ -62,6 +62,7 @@ test: test-go test-py test-dashboard test-airflow ## Run all unit tests (integra
 .PHONY: test-go
 test-go:
 	go test -race $(GO_PKGS)
+	cd examples/pricing-sim && GOWORK=off go test -race ./...
 
 .PHONY: test-integration
 test-integration: bins ## Run Go and Python tests including Postgres/Redpanda integration tests (needs `make up`)
@@ -257,6 +258,7 @@ lint: lint-go lint-py ## Run golangci-lint, buf lint and ruff
 .PHONY: lint-go
 lint-go:
 	@set -e; for m in $(GO_MODULES); do echo "golangci-lint: $$m"; (cd $$m && golangci-lint run ./...); done
+	@echo "golangci-lint: examples/pricing-sim (GOWORK=off)"; cd examples/pricing-sim && GOWORK=off golangci-lint run ./...
 	cd proto && buf lint
 
 .PHONY: lint-py
@@ -312,6 +314,16 @@ k3d-demo: ## Hillstrom + Cookie Cats replayed into the k3d cluster's Redpanda, t
 .PHONY: alert-drill
 alert-drill: ## Fire PipelineRunFailed on purpose (a run for a day with no data), wait for the payload, resolve it -> docs/results/v2/alerts (needs make monitoring-up, make k3d-demo)
 	deploy/monitoring/alert-drill.sh
+
+.PHONY: pricing-demo
+pricing-demo: ## Pricing kit: experiments via the admin API, pricing-sim through the SDK and Kafka, Airflow, scorecard vs the true effects -> docs/results/v2/pricing/demo.txt (needs make up)
+	@mkdir -p docs/results/v2/pricing
+	@set -o pipefail; { echo "# make pricing-demo  (deploy/pricing-demo.sh)"; echo "# date: $$(date -u +%FT%TZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo -dirty)"; \
+	  deploy/pricing-demo.sh; } 2>&1 | tee docs/results/v2/pricing/demo.txt
+
+.PHONY: pricing-aa
+pricing-aa: ## Pricing kit calibration: 200-seed A/A (FPR) and A/B (CI coverage), direct to Parquet -> docs/results/v2/pricing/aa_fpr.txt
+	uv run python -m validation.pricing_aa --seeds 200 --riders 10000 --out docs/results/v2/pricing
 
 PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.17.0
 

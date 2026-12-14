@@ -912,8 +912,8 @@ const file_abplatform_v1_config_proto_rawDesc = "" +
 	"\x12OPERATOR_SEMVER_LT\x10\f\x12\x17\n" +
 	"\x13OPERATOR_SEMVER_LTE\x10\r2g\n" +
 	"\rConfigService\x12V\n" +
-	"\vWatchConfig\x12!.abplatform.v1.WatchConfigRequest\x1a\".abplatform.v1.WatchConfigResponse0\x01B\xa9\x01\n" +
-	"\x11com.abplatform.v1B\vConfigProtoP\x01Z2abplatform/proto/gen/go/abplatform/v1;abplatformv1\xa2\x02\x03AXX\xaa\x02\rAbplatform.V1\xca\x02\rAbplatform\\V1\xe2\x02\x19Abplatform\\V1\\GPBMetadata\xea\x02\x0eAbplatform::V1b\x06proto3"
+	"\vWatchConfig\x12!.abplatform.v1.WatchConfigRequest\x1a\".abplatform.v1.WatchConfigResponse0\x01B\xc8\x01\n" +
+	"\x11com.abplatform.v1B\vConfigProtoP\x01ZQgithub.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1;abplatformv1\xa2\x02\x03AXX\xaa\x02\rAbplatform.V1\xca\x02\rAbplatform\\V1\xe2\x02\x19Abplatform\\V1\\GPBMetadata\xea\x02\x0eAbplatform::V1b\x06proto3"
 
 var (
 	file_abplatform_v1_config_proto_rawDescOnce sync.Once

@@ -40,6 +40,12 @@ RAW_METRICS: tuple[str, ...] = (
     "active_d1",
     "active_d7",
     "gamerounds",
+    # Pricing integration kit (phase 17, docs/INTEGRATION_PRICING.md).
+    "fare_quote",
+    "booking",
+    "trip_completed",
+    "fare_amount",
+    "cancellation",
 )
 
 
@@ -133,8 +139,51 @@ METRICS: dict[str, Metric] = {
             display="Game rounds (14 days)",
             type="heavy_tailed",
         ),
+        # Pricing (phase 17): a fare service A/B testing surge rules, unit = rider.
+        Metric(
+            "booking_conversion",
+            "ratio",
+            "booking",
+            "fare_quote",
+            display="Booking conversion (bookings / quotes)",
+            type="ratio",
+        ),
+        Metric(
+            "fare_per_trip",
+            "ratio",
+            "fare_amount",
+            "trip_completed",
+            direction="neutral",
+            display="Fare per completed trip ($)",
+            type="ratio",
+        ),
+        Metric(
+            "revenue_per_rider",
+            "mean",
+            "fare_amount",
+            display="Revenue per rider ($)",
+            type="heavy_tailed",
+        ),
+        Metric(
+            "cancellation_rate",
+            "ratio",
+            "cancellation",
+            "booking",
+            direction="lower_is_better",
+            display="Cancellation rate (cancellations / bookings)",
+            type="ratio",
+        ),
     )
 }
+
+# The pricing experiment's metrics (docs/INTEGRATION_PRICING.md): primary
+# revenue_per_rider, guardrail cancellation_rate.
+PRICING_METRICS: tuple[str, ...] = (
+    "revenue_per_rider",
+    "booking_conversion",
+    "fare_per_trip",
+    "cancellation_rate",
+)
 
 # What an experiment analyses when its registry entry has no ``metrics``.
 DEFAULT_METRICS: tuple[str, ...] = (

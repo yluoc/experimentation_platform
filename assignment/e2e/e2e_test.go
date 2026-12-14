@@ -24,14 +24,14 @@ import (
 
 	"google.golang.org/grpc"
 
-	"abplatform/assignment/admin"
-	"abplatform/assignment/configstream"
-	"abplatform/assignment/internal/testdb"
-	"abplatform/assignment/store"
-	"abplatform/sdk/client"
-	"abplatform/sdk/eval"
+	"github.com/yluoc/experimentation_platform/assignment/admin"
+	"github.com/yluoc/experimentation_platform/assignment/configstream"
+	"github.com/yluoc/experimentation_platform/assignment/internal/testdb"
+	"github.com/yluoc/experimentation_platform/assignment/store"
+	"github.com/yluoc/experimentation_platform/sdk/go/client"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 type env struct {

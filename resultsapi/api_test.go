@@ -17,7 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"abplatform/resultsapi/internal/testdb"
+	"github.com/yluoc/experimentation_platform/resultsapi/internal/testdb"
 )
 
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

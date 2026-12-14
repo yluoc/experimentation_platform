@@ -230,3 +230,24 @@ Written by Claude Code: the monitoring values and install script, the chart's Po
 | Dashboard | `check_panels.py` runs every query against the cluster's Prometheus: 14/14 return data. The screenshots were checked by eye. |
 | Mistakes caught by running it | The dead-letter panel had no data, because the sink creates its counters lazily. That also hid the first dead letter from `increase()`; fixed and tested. Alertmanager first failed to load its config, because overriding the route dropped the `null` receiver the chart's sub-route uses. The demo script paused the DAG right after triggering it, and Airflow 3.4 then schedules no tasks; the run hung until this was found from its task states. The script was edited while it was running, which broke that run; it was re-run. Hand-computed epochs in the first collector test were wrong. The first ResultsStale test sampled too sparsely for the lookback window. |
 
+
+## v2 phase 17: public module path and the pricing integration kit
+
+Written by Claude Code:
+- the module rename script (run once, not kept) and its result in every `go.mod`, import, `go.work` and `buf.gen.yaml`;
+- `TestOutsideModuleImport` and `sdk/go/README.md`;
+- the admin API's `metrics` field and its test;
+- the pricing metrics and their SQL tests;
+- `docs/INTEGRATION_PRICING.md`, `examples/pricing-sim`, `deploy/pricing-demo.sh` and `pricing_report.py`;
+- `validation/pricing_aa.py`, `validation/pricing_delta_check.py`, `deploy/benchcmp.py` and D82.
+
+The true effects come from the demand model's closed form, not from the code that measures them.
+
+| Artifact | How it was verified |
+|---|---|
+| Module rename | `make proto-check`, `make lint`, `make test`, and `make bench` compared with the phase 1 run (`benchcmp.txt`). `TestOutsideModuleImport` builds a throwaway module with `GOWORK=off`, as a consumer would, and compares its assignments with the in-module ones. |
+| `metrics` in the admin API | `TestMetrics` on Postgres: a default guardrail outside the list, a duplicate, a bad name and an empty list are refused. An omitted list is kept on update, and a change after start is refused as unsafe. |
+| Pricing metrics | `test_pricing_metrics.py` runs the SQL engine on seeded riders and compares with `scipy.stats.ttest_ind` (Welch) and `analysis.stats.ratio` (delta method), plus the catalogue's directions and roles. |
+| True effects | `model_test.go` checks the closed-form effects by Monte Carlo over 400k riders. `make pricing-demo` checks every CI against them. |
+| Calibration | 200 seeds (A/A false-positive rate, A/B coverage), then 400 fresh seeds, then an independent numpy simulation of the delta method on the same model (`delta-check.txt`). |
+| Mistakes caught by running it | **The first calibration was wrong, and the sim was at fault, not the engine.** Each rider was seeded with `rand.NewPCG(seed, i)`. Consecutive seeds then give correlated streams, so the 200 runs were not independent. Their spread was 5–14% below the reported SEs, and cancellation looked conservative (A/A false-positive rate 1.5%). It was found by comparing the spread of the 200 estimates with their SEs, and confirmed by the numpy check. Riders are now seeded through SplitMix64, and the old output is kept, marked superseded. With the fix, one CI still missed (booking conversion coverage 0.910 on seeds 1–200). It was not tuned away: 400 fresh seeds and the numpy check both put it at 95%. Other mistakes: the first pricing SQL test returned no rows, because the fixture's experiment id and unit type didn't match the registry; `write_topic` now takes both. Its exposures also fell after the experiment's stop time. `staticcheck` rejected `runtime.GOROOT` in the outside-module test, so it uses `exec.LookPath("go")`. Regenerated `proto/gen` files must be staged for `proto-check`, which diffs against the index. |

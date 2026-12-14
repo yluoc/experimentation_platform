@@ -1,4 +1,4 @@
-module abplatform/resultsapi
+module github.com/yluoc/experimentation_platform/resultsapi
 
 go 1.26.0
 

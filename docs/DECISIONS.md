@@ -890,3 +890,20 @@ Each entry: context → options → decision → consequence. Newest last.
   - The freshness SLO's 06:00 deadline has no direct alert: a run that never starts is only caught 26 h later by `ResultsStale` (DESIGN §18). Closing that gap needs Airflow scheduler metrics.
   - Config propagation p99 is still only measured offline (`make bench`).
   - `make k3d-demo` narrows the DAG's window (`airflow.pipelineStart`/`pipelineEnd`) while it runs, because Airflow 3.4 schedules no tasks of a paused DAG and unpausing a catchup DAG creates a run for every day since the start date.
+
+## D82. Public module path, the pricing kit, and `metrics` in the admin API (phase 17)
+
+- **Context:** the Go modules were declared as `abplatform/...` (D10), so nothing outside `go.work` could import the SDK. The v2 plan adds a pricing integration kit: an external service that uses the SDK and the platform's analysis.
+- **Options:**
+  - **Module path:** (a) keep local paths and vendor the SDK into consumers; (b) `github.com/yluoc/experimentation_platform/<dir>` for every module, with the SDK at `…/sdk/go`.
+  - **Where the example lives:** (a) a module in `go.work`; (b) its own module outside `go.work`, with `replace` to the checkout.
+  - **Metric list:** (a) pricing metrics in the default set; (b) the admin API's experiment gets the `metrics` column that imported datasets already use (migration 0005).
+  - **The sim's truth:** (a) a price-elasticity demand curve, with the true effects from simulation; (b) the conversion effect fixed (−2 pp) and independent of the fare, so every true effect has a closed form.
+- **Decision:** (b) in each case.
+  - Releases are tagged `proto/vX.Y.Z` and `sdk/go/vX.Y.Z` (`sdk/go/README.md`). No tags exist yet.
+  - The example is built with `GOWORK=off`, so it resolves the SDK the way a consumer does. `TestOutsideModuleImport` does the same from a throwaway module.
+  - `metrics` must include the primary metric and the guardrails, checked after defaults. It is frozen once the experiment starts, like the guardrails.
+  - The demo runs in real time (today, UTC), because the SDK's Kafka records carry the wall clock. Past simulated timestamps would land in `late/`. The 200-seed calibration runs offline: event lines with simulated time, then `replay -mode parquet`.
+- **Consequence:**
+  - The module rename changed no runtime code. `make bench` is unchanged within noise on one core ([v2/module-path/benchcmp.txt](results/v2/module-path/benchcmp.txt)).
+  - The first calibration used `rand.NewPCG(seed, i)` per rider. Consecutive seeds gave correlated streams, so the 200 runs were not independent and looked over-covered. Rider streams are now seeded through SplitMix64 (`RiderRNG`), and the first run is kept, marked superseded.

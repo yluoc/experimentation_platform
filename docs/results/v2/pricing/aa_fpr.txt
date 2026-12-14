@@ -1,0 +1,18 @@
+# python -m validation.pricing_aa --seeds 200 --riders 10000 --out docs/results/v2/pricing
+# date: 2026-12-14T10:46:30Z; 339 s; per run: pricing-sim -mode lines -> replay -mode parquet -> SQL engine (analysis.sqlengine)
+# 10000 riders per run, 50/50, arrivals over 3 days; scored as of 2026-03-04
+
+A/A (200 seeds, both arms on the default rule): false-positive rate at α = 0.05
+metric                 FPR [exact 95% CI]           hits
+revenue_per_rider      0.060 [0.031, 0.102]         12/200
+booking_conversion     0.070 [0.039, 0.115]         14/200
+fare_per_trip          0.060 [0.031, 0.102]         12/200
+cancellation_rate      0.055 [0.028, 0.096]         11/200
+SRM (p < 0.001)        0.005 [0.000, 0.028]         1/200
+
+A/B (200 seeds, treatment rule): 95% CI coverage of the true effect
+metric                            truth coverage [exact 95% CI]      hits
+revenue_per_rider         +0.0080 (rel) 0.945 [0.904, 0.972]         189/200
+booking_conversion        -0.0200 (abs) 0.910 [0.861, 0.946]         182/200
+fare_per_trip             +0.0800 (rel) 0.950 [0.910, 0.976]         190/200
+cancellation_rate         +0.0000 (abs) 0.945 [0.904, 0.972]         189/200

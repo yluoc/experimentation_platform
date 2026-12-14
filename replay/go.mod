@@ -1,15 +1,15 @@
-module abplatform/replay
+module github.com/yluoc/experimentation_platform/replay
 
 go 1.26.0
 
 replace (
-	abplatform/proto => ../proto
-	abplatform/sink => ../sink
+	github.com/yluoc/experimentation_platform/proto => ../proto
+	github.com/yluoc/experimentation_platform/sink => ../sink
 )
 
 require (
-	abplatform/proto v0.0.0
-	abplatform/sink v0.0.0
+	github.com/yluoc/experimentation_platform/proto v0.0.0
+	github.com/yluoc/experimentation_platform/sink v0.0.0
 	github.com/twmb/franz-go v1.22.4
 	google.golang.org/protobuf v1.36.12
 )

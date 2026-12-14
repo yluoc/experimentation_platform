@@ -26,12 +26,12 @@ import (
 	"syscall"
 	"time"
 
-	"abplatform/sdk/client"
-	"abplatform/sdk/eval"
-	"abplatform/sdk/exposure"
-	"abplatform/sdk/kafkasink"
+	"github.com/yluoc/experimentation_platform/sdk/go/client"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
+	"github.com/yluoc/experimentation_platform/sdk/go/exposure"
+	"github.com/yluoc/experimentation_platform/sdk/go/kafkasink"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 type opts struct {

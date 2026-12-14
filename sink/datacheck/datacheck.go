@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"abplatform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/batch"
 )
 
 // TopicReport summarizes one topic.

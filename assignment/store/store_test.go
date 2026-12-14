@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"abplatform/assignment/internal/testdb"
-	"abplatform/assignment/ramp"
-	"abplatform/sdk/eval"
+	"github.com/yluoc/experimentation_platform/assignment/internal/testdb"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 )
 
 func newStore(t *testing.T, cooldown time.Duration) (*Store, context.Context) {
@@ -204,6 +204,58 @@ func TestGuardrails(t *testing.T) {
 		if _, _, err := s.UpdateExperiment(ctx, "a", e.ID, in); !errors.As(err, &v) {
 			t.Errorf("guardrails %q: want validation error, got %v", bad, err)
 		}
+	}
+}
+
+// TestMetrics: the analysed metric list (phase 17): NULL by default, must
+// cover the primary metric and guardrails, omitted means unchanged, frozen
+// once running.
+func TestMetrics(t *testing.T) {
+	s, ctx := newStore(t, 0)
+	l := mustLayer(t, s, "pricing")
+	in := input(l.ID, "surge", ramp.Range{Start: 0, End: 5000})
+	in.PrimaryMetric = "revenue_per_rider"
+	in.Guardrails = []string{"cancellation_rate"}
+	in.Metrics = []string{"revenue_per_rider", "booking_conversion", "fare_per_trip", "cancellation_rate"}
+	e, err := s.CreateExperiment(ctx, "a", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Metrics, in.Metrics) {
+		t.Fatalf("metrics %v, want %v", e.Metrics, in.Metrics)
+	}
+	d, err := s.CreateExperiment(ctx, "a", input(l.ID, "default", ramp.Range{Start: 9000, End: 10000}))
+	if err != nil || d.Metrics != nil {
+		t.Fatalf("no metrics given: %v (want nil = the default set), %v", d.Metrics, err)
+	}
+
+	var v *ValidationError
+	bad := in
+	bad.Key, bad.Allocation = "bad", nil
+	bad.Guardrails = nil // the default guardrail (latency_per_session) is not in the list
+	if _, err := s.CreateExperiment(ctx, "a", bad); !errors.As(err, &v) {
+		t.Errorf("default guardrail outside metrics: want validation error, got %v", err)
+	}
+	for _, m := range [][]string{{}, {"Revenue"}, {"fare_per_trip", "fare_per_trip"}} {
+		bad.Metrics, bad.Guardrails = m, []string{}
+		if _, err := s.CreateExperiment(ctx, "a", bad); !errors.As(err, &v) {
+			t.Errorf("metrics %q: want validation error, got %v", m, err)
+		}
+	}
+
+	up := e.ExperimentInput
+	up.Metrics = nil // omitted: kept
+	if e, _, err = s.UpdateExperiment(ctx, "a", e.ID, up); err != nil || len(e.Metrics) != 4 {
+		t.Fatalf("omitted metrics: %v %v", e.Metrics, err)
+	}
+	if _, _, err := s.Start(ctx, "a", e.ID); err != nil {
+		t.Fatal(err)
+	}
+	up = e.ExperimentInput
+	up.Metrics = []string{"revenue_per_rider", "cancellation_rate"}
+	var u *ramp.UnsafeChangeError
+	if _, _, err := s.UpdateExperiment(ctx, "a", e.ID, up); !errors.As(err, &u) {
+		t.Fatalf("metrics changed while running: want UnsafeChangeError, got %v", err)
 	}
 }
 

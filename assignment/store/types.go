@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"abplatform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
 )
 
 // Experiment statuses.
@@ -50,7 +50,11 @@ type ExperimentInput struct {
 	// Guardrails are the guardrail metrics the analysis reports
 	// (analysis/spec.py). Omitted (null): DefaultGuardrails on create, kept
 	// unchanged on update. Pre-registered: frozen once the experiment runs.
-	Guardrails []string        `json:"guardrails"`
+	Guardrails []string `json:"guardrails"`
+	// Metrics are the analysis metrics to compute (experiments.metrics,
+	// migration 0005). Omitted (null): the analysis default set on create,
+	// kept unchanged on update. Pre-registered like Guardrails.
+	Metrics    []string        `json:"metrics"`
 	Variants   []Variant       `json:"variants"`
 	Allocation []ramp.Range    `json:"allocation"`
 	Targeting  json.RawMessage `json:"targeting,omitempty"` // protojson TargetingGroup

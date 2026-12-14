@@ -1,10 +1,10 @@
-module abplatform/assignment
+module github.com/yluoc/experimentation_platform/assignment
 
 go 1.26.0
 
 require (
-	abplatform/proto v0.0.0
-	abplatform/sdk v0.0.0
+	github.com/yluoc/experimentation_platform/proto v0.0.0
+	github.com/yluoc/experimentation_platform/sdk/go v0.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/prometheus/client_golang v1.25.0
 	google.golang.org/grpc v1.85.0
@@ -28,6 +28,6 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1 // indirect
 )
 
-replace abplatform/proto => ../proto
+replace github.com/yluoc/experimentation_platform/proto => ../proto
 
-replace abplatform/sdk => ../sdk/go
+replace github.com/yluoc/experimentation_platform/sdk/go => ../sdk/go

@@ -170,6 +170,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 
 ### Phase 17: module path fix and the pricing integration kit
 
+**Status: done** (2026-12-14). Results: [results/v2/pricing/](results/v2/pricing/), [results/v2/module-path/](results/v2/module-path/); PROGRESS phase 17; D82.
+
 **Part A: module path (D10).**
 - Every Go module becomes `github.com/yluoc/experimentation_platform/<dir>`. That covers the module declarations, imports, `go.work`, `buf.gen.yaml` `go_package`, the Dockerfiles, the Makefile and the golangci config.
 - An outside-module test builds a throwaway module with a `replace` to `sdk/go` and calls `GetVariant`.

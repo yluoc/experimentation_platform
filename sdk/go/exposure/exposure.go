@@ -16,9 +16,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"abplatform/sdk/eval"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // Sink delivers a batch of exposures (e.g. to Kafka). Send must not retain

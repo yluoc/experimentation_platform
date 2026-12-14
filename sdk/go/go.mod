@@ -1,9 +1,9 @@
-module abplatform/sdk
+module github.com/yluoc/experimentation_platform/sdk/go
 
 go 1.26.0
 
 require (
-	abplatform/proto v0.0.0
+	github.com/yluoc/experimentation_platform/proto v0.0.0
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/twmb/franz-go v1.22.4
@@ -28,4 +28,4 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1 // indirect
 )
 
-replace abplatform/proto => ../../proto
+replace github.com/yluoc/experimentation_platform/proto => ../../proto

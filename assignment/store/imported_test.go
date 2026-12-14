@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"abplatform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
 )
 
 // An imported dataset (source = 'imported', migration 0005) is read-only:

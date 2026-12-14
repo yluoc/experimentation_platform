@@ -22,8 +22,8 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"abplatform/sink/batch"
-	"abplatform/sink/eventline"
+	"github.com/yluoc/experimentation_platform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/eventline"
 )
 
 type summary struct {

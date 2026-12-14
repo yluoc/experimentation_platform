@@ -1,11 +1,11 @@
-module abplatform/sink
+module github.com/yluoc/experimentation_platform/sink
 
 go 1.26.0
 
-replace abplatform/proto => ../proto
+replace github.com/yluoc/experimentation_platform/proto => ../proto
 
 require (
-	abplatform/proto v0.0.0
+	github.com/yluoc/experimentation_platform/proto v0.0.0
 	github.com/parquet-go/parquet-go v0.33.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3

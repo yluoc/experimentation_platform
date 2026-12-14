@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"abplatform/sink/internal/sinktest"
+	"github.com/yluoc/experimentation_platform/sink/internal/sinktest"
 )
 
 // TestSIGKILLMidStream builds the real binary, SIGKILLs it while it is

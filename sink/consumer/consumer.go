@@ -26,7 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"abplatform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/batch"
 )
 
 // Config configures the sink.

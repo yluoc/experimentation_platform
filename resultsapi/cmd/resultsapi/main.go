@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"abplatform/resultsapi"
+	"github.com/yluoc/experimentation_platform/resultsapi"
 )
 
 func main() {
