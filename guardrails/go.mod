@@ -1,12 +1,12 @@
-module abplatform/guardrails
+module github.com/yluoc/experimentation_platform/guardrails
 
 go 1.26.0
 
-require abplatform/proto v0.0.0
+require github.com/yluoc/experimentation_platform/proto v0.0.0
 
 replace (
-	abplatform/proto => ../proto
-	abplatform/sdk => ../sdk/go
+	github.com/yluoc/experimentation_platform/proto => ../proto
+	github.com/yluoc/experimentation_platform/sdk/go => ../sdk/go
 )
 
 require (

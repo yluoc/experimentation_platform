@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"testing"
 
-	"abplatform/sdk/internal/stattest"
+	"github.com/yluoc/experimentation_platform/sdk/go/internal/stattest"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // Statistical property tests. Unit IDs are deterministic ("user-0" ...), so

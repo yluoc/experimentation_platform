@@ -136,6 +136,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 
 ### Phase 15: results schema, API and dashboard for v2
 
+**Status: done** (2026-12-14). PROGRESS phase 15; D80.
+
 **Changes:**
 - **Metric direction:** `direction` (`higher_is_better | lower_is_better | neutral`) in `analysis/metrics.py`, replacing `harmful`, so there is one field. A metric catalogue table in Postgres (migration `0007_metric_catalog.sql`) is loaded from that one source.
 - **Results API:** adds direction, engine/version provenance and the input fingerprint. Fields are added, never renamed.
@@ -151,6 +153,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 
 ### Phase 16: observability on k3d
 
+**Status: done** (2026-12-14). Results: [results/v2/alerts/](results/v2/alerts/), [results/v2/grafana/](results/v2/grafana/), [results/v2/monitoring/](results/v2/monitoring/); PROGRESS phase 16; D81.
+
 **Changes:**
 - **Monitoring stack:** `deploy/monitoring/` installs kube-prometheus-stack (pinned) in the `monitoring` namespace, with laptop-sized limits. It stays separate from the abplatform chart so it can move to its own repo.
 - **Scraping:** ServiceMonitors or PodMonitors behind `metrics.serviceMonitor.enabled`. The existing scrape annotations keep working when monitoring is off.
@@ -165,6 +169,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 - `docs/runbooks/README.md` exists.
 
 ### Phase 17: module path fix and the pricing integration kit
+
+**Status: done** (2026-12-14). Results: [results/v2/pricing/](results/v2/pricing/), [results/v2/module-path/](results/v2/module-path/); PROGRESS phase 17; D82.
 
 **Part A: module path (D10).**
 - Every Go module becomes `github.com/yluoc/experimentation_platform/<dir>`. That covers the module declarations, imports, `go.work`, `buf.gen.yaml` `go_package`, the Dockerfiles, the Makefile and the golangci config.
@@ -184,6 +190,8 @@ Keep the parity fixtures and their expected outputs as golden files. Update ever
 - Everything is saved under `docs/results/v2/pricing/`.
 
 ### Phase 18: docs refresh
+
+**Status: done** (2026-12-14). `make docs-check` passes on the README; PROGRESS phase 18.
 
 - **README:** the summary, the mermaid diagram, the results table with the v2 numbers, quick start, design highlights and known limitations.
 - **`make docs-check`:** every number in the README results tables must appear in its linked raw file.

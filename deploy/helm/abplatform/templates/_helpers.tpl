@@ -131,6 +131,7 @@ capabilities: { drop: [ALL] }
 - { name: ABP_RESULTS_ROOT, value: /data/pipeline }
 - { name: ABP_ALERT_WEBHOOK, value: "" }
 - { name: ABP_PIPELINE_START, value: {{ .Values.airflow.pipelineStart | quote }} }
+- { name: ABP_PIPELINE_END, value: {{ .Values.airflow.pipelineEnd | default "" | quote }} }
 - { name: ABP_SETTLE_SECONDS, value: {{ .Values.airflow.settleSeconds | quote }} }
 - { name: ABP_FRESHNESS_MAX_LAG_HOURS, value: {{ .Values.airflow.freshnessMaxLagHours | quote }} }
 - { name: ABP_DUCKDB_MEMORY_LIMIT, value: {{ .Values.airflow.duckdbMemoryLimit | quote }} }

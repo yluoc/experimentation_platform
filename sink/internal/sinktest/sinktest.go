@@ -17,8 +17,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
-	"abplatform/sink/datacheck"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
+	"github.com/yluoc/experimentation_platform/sink/datacheck"
 )
 
 // Brokers returns ABP_TEST_KAFKA_BROKERS or skips the test.

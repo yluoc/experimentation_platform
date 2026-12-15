@@ -4,8 +4,8 @@ import { cells, liftClass } from "./Scorecard";
 
 /**
  * Forest plot: the relative-lift CI of each (metric, variant) as a horizontal
- * interval around 0, green / red when the CI excludes 0 above / below, grey
- * otherwise. Guardrails get their own panel.
+ * interval around 0, coloured like the scorecard (by the metric's direction).
+ * Guardrails get their own panel.
  */
 export function CIChart({ rows, cuped }: { rows: Row[]; cuped: boolean }) {
   const treat = rows.filter((r) => !r.is_control);
@@ -16,8 +16,8 @@ export function CIChart({ rows, cuped }: { rows: Row[]; cuped: boolean }) {
       {main.length > 0 && <Panel title="Metrics: relative lift with CI" rows={main} cuped={cuped} />}
       {guard.length > 0 && <Panel title="Guardrails: relative change with CI" rows={guard} cuped={cuped} />}
       <p className="muted legend">
-        Metrics: green = CI entirely above 0, red = entirely below 0, grey = includes 0 (direction only, not
-        good or bad). Guardrails: green = PASS, red = FAIL, grey = inconclusive.
+        Colour by the metric's direction: green = the CI is entirely on the good side of 0, red = entirely on the
+        bad side, blue = changed (no good direction), grey = the CI includes 0.
       </p>
     </div>
   );

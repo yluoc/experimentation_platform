@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"abplatform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/batch"
 )
 
 const sample = "E\te1\t1793700000000000\t1793700000100000\tu1\tuser_id\t10\t1\ttreatment\t7\n" +

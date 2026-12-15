@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"abplatform/guardrails/actions"
-	"abplatform/guardrails/engine"
+	"github.com/yluoc/experimentation_platform/guardrails/actions"
+	"github.com/yluoc/experimentation_platform/guardrails/engine"
 )
 
 // PG implements ConfigSource, CheckpointStore, Output and actions.Store on

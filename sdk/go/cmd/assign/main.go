@@ -22,8 +22,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
-	"abplatform/sdk/eval"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 )
 
 type input struct {

@@ -25,10 +25,10 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"abplatform/assignment/ramp"
-	"abplatform/sdk/eval"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // NotifyChannel is the Postgres NOTIFY channel used to wake config watchers.
@@ -179,6 +179,16 @@ func validateInput(in *ExperimentInput) error {
 		}
 		seen[g] = true
 	}
+	if in.Metrics != nil && len(in.Metrics) == 0 {
+		return invalid("metrics: omit it for the default set; an empty list analyses nothing")
+	}
+	seenM := map[string]bool{}
+	for _, m := range in.Metrics {
+		if !metricName.MatchString(m) || seenM[m] {
+			return invalid("metrics: %q is not a metric name or is repeated", m)
+		}
+		seenM[m] = true
+	}
 	for i := range in.Variants {
 		p := in.Variants[i].Payload
 		if len(p) == 0 || string(p) == "null" {
@@ -244,13 +254,16 @@ func (s *Store) CreateExperiment(ctx context.Context, actor string, in Experimen
 		if err := checkLayerUnitType(ctx, tx, in.LayerID, in.UnitType, 0); err != nil {
 			return err
 		}
+		if err := metricsCover(in.PrimaryMetric, guardrailsOr(in.Guardrails, DefaultGuardrails), in.Metrics); err != nil {
+			return err
+		}
 		var id int64
 		err := tx.QueryRow(ctx, `
-			INSERT INTO experiments (key, layer_id, salt, unit_type, owner, description, hypothesis, primary_metric, guardrails)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
+			INSERT INTO experiments (key, layer_id, salt, unit_type, owner, description, hypothesis, primary_metric, guardrails, metrics)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10)
 			RETURNING id`,
 			in.Key, in.LayerID, newSalt(), in.UnitType, in.Owner, in.Description, in.Hypothesis, in.PrimaryMetric,
-			guardrailsOr(in.Guardrails, DefaultGuardrails),
+			guardrailsOr(in.Guardrails, DefaultGuardrails), in.Metrics,
 		).Scan(&id)
 		if err != nil {
 			return err
@@ -384,14 +397,14 @@ func (s *Store) ListExperiments(ctx context.Context, status string) ([]Experimen
 func getExperiment(ctx context.Context, q querier, id int64, forUpdate bool) (Experiment, error) {
 	var e Experiment
 	sql := `SELECT id, key, layer_id, salt, unit_type, status, owner, description, hypothesis,
-	               COALESCE(primary_metric, ''), guardrails, started_at, stopped_at, created_at, updated_at,
+	               COALESCE(primary_metric, ''), guardrails, metrics, started_at, stopped_at, created_at, updated_at,
 	               auto_kill_enabled, dry_run, source
 	        FROM experiments WHERE id = $1`
 	if forUpdate {
 		sql += " FOR UPDATE"
 	}
 	err := q.QueryRow(ctx, sql, id).Scan(&e.ID, &e.Key, &e.LayerID, &e.Salt, &e.UnitType, &e.Status, &e.Owner,
-		&e.Description, &e.Hypothesis, &e.PrimaryMetric, &e.Guardrails, &e.StartedAt, &e.StoppedAt, &e.CreatedAt, &e.UpdatedAt,
+		&e.Description, &e.Hypothesis, &e.PrimaryMetric, &e.Guardrails, &e.Metrics, &e.StartedAt, &e.StoppedAt, &e.CreatedAt, &e.UpdatedAt,
 		&e.AutoKillEnabled, &e.DryRun, &e.Source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e, ErrNotFound
@@ -475,6 +488,12 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 			return err
 		}
 		in.Guardrails = guardrailsOr(in.Guardrails, before.Guardrails)
+		if in.Metrics == nil {
+			in.Metrics = before.Metrics
+		}
+		if err := metricsCover(in.PrimaryMetric, in.Guardrails, in.Metrics); err != nil {
+			return err
+		}
 		switch before.Status {
 		case StatusStopped:
 			return conflict("experiment %q is stopped and can no longer change; create a new experiment", before.Key)
@@ -489,10 +508,10 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 			}
 			if _, err := tx.Exec(ctx, `
 				UPDATE experiments SET key = $2, layer_id = $3, unit_type = $4, owner = $5, description = $6,
-				       hypothesis = $7, primary_metric = NULLIF($8, ''), guardrails = $9, updated_at = now()
+				       hypothesis = $7, primary_metric = NULLIF($8, ''), guardrails = $9, metrics = $10, updated_at = now()
 				WHERE id = $1`,
 				id, in.Key, in.LayerID, in.UnitType, in.Owner, in.Description, in.Hypothesis, in.PrimaryMetric,
-				in.Guardrails); err != nil {
+				in.Guardrails, in.Metrics); err != nil {
 				return err
 			}
 			if err := s.insertChildren(ctx, tx, id, in); err != nil {
@@ -514,6 +533,8 @@ func (s *Store) UpdateExperiment(ctx context.Context, actor string, id int64, in
 			return &ramp.UnsafeChangeError{Reason: "primary metric changed after start (pre-registration)"}
 		case !slices.Equal(in.Guardrails, before.Guardrails):
 			return &ramp.UnsafeChangeError{Reason: "guardrails changed after start (pre-registration)"}
+		case !slices.Equal(in.Metrics, before.Metrics):
+			return &ramp.UnsafeChangeError{Reason: "metrics changed after start (pre-registration)"}
 		}
 		oldSpec, err := toSpec(ctx, tx, before.ExperimentInput)
 		if err != nil {
@@ -1011,6 +1032,21 @@ func (s *Store) ListAudit(ctx context.Context, entityType string, entityID int64
 		}
 		return e, err
 	})
+}
+
+// metricsCover checks that the primary metric and the guardrails are among
+// the analysed metrics, when the experiment lists them: the analysis computes
+// only those (analysis/spec.py). Called after defaults and merges.
+func metricsCover(primary string, guardrails, metrics []string) error {
+	if metrics == nil {
+		return nil
+	}
+	for _, m := range append([]string{primary}, guardrails...) {
+		if m != "" && !slices.Contains(metrics, m) {
+			return invalid("metrics: %q (primary metric or guardrail) is not in the list", m)
+		}
+	}
+	return nil
 }
 
 // guardrailsOr returns g, or def when g was omitted (nil). An empty list is

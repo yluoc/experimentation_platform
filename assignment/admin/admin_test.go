@@ -11,9 +11,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"abplatform/assignment/internal/testdb"
-	"abplatform/assignment/ramp"
-	"abplatform/assignment/store"
+	"github.com/yluoc/experimentation_platform/assignment/internal/testdb"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/assignment/store"
 )
 
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

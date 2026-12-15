@@ -317,8 +317,8 @@ const file_abplatform_v1_events_proto_rawDesc = "" +
 	"Assignment\x12#\n" +
 	"\rexperiment_id\x18\x01 \x01(\x03R\fexperimentId\x12\x18\n" +
 	"\avariant\x18\x02 \x01(\tR\avariant\x12%\n" +
-	"\x0econfig_version\x18\x03 \x01(\x03R\rconfigVersionB\xa9\x01\n" +
-	"\x11com.abplatform.v1B\vEventsProtoP\x01Z2abplatform/proto/gen/go/abplatform/v1;abplatformv1\xa2\x02\x03AXX\xaa\x02\rAbplatform.V1\xca\x02\rAbplatform\\V1\xe2\x02\x19Abplatform\\V1\\GPBMetadata\xea\x02\x0eAbplatform::V1b\x06proto3"
+	"\x0econfig_version\x18\x03 \x01(\x03R\rconfigVersionB\xc8\x01\n" +
+	"\x11com.abplatform.v1B\vEventsProtoP\x01ZQgithub.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1;abplatformv1\xa2\x02\x03AXX\xaa\x02\rAbplatform.V1\xca\x02\rAbplatform\\V1\xe2\x02\x19Abplatform\\V1\\GPBMetadata\xea\x02\x0eAbplatform::V1b\x06proto3"
 
 var (
 	file_abplatform_v1_events_proto_rawDescOnce sync.Once

@@ -13,9 +13,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"abplatform/sdk/eval"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 func eval0() eval.UnitContext { return eval.UnitContext{IDs: map[string]string{"device_id": "d"}} }

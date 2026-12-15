@@ -17,10 +17,10 @@ import (
 	"sort"
 	"time"
 
-	"abplatform/guardrails/detect"
-	"abplatform/guardrails/hist"
+	"github.com/yluoc/experimentation_platform/guardrails/detect"
+	"github.com/yluoc/experimentation_platform/guardrails/hist"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // Check types (guardrails.type).

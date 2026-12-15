@@ -1,0 +1,55 @@
+# make pricing-demo  (deploy/pricing-demo.sh)
+# date: 2026-12-14T11:01:26Z  commit: 07b848d-dirty
+
+== build images and the sim (0 s)
+
+== reset: database abp_pricing, topics, sink output (8 s)
+created exposures.v1 (6 partitions)
+created metrics.v1 (6 partitions)
+created deadletter.v1 (1 partitions)
+migrate: applying 0001_init
+migrate: applying 0002_results
+migrate: applying 0003_orchestration
+migrate: applying 0004_guardrails
+migrate: applying 0005_imported
+migrate: applying 0006_pipeline_runs
+migrate: applying 0007_metric_catalog
+
+== start services (Airflow window: 2026-12-14 only) (16 s)
+
+== create and start the experiments (admin API) (30 s)
+surge_rule_v1: experiment 1 in layer pricing (1), started
+surge_rule_aa: experiment 2 in layer pricing-aa (2), started
+
+== pricing-sim: 40000 riders through the SDK into Kafka (seed 1) (30 s)
+pricing-sim kafka: 40000 riders, 99912 quotes, 28651 bookings, 26450 trips in 0.4 s; exposures emitted 80000 deduped 0 dropped 0 failed 0; metric events emitted 183664 dropped 0 failed 0; unusable payloads 0
+
+== sink: wait until every record is in Parquet (31 s)
+  sink lag: uncommitted
+  sink lag: uncommitted
+
+== abplatform_daily for 2026-12-14 (61 s)
+  2026-12-14  manual     success    17.3 s
+  1/1 daily runs succeeded; waited 18.8 s
+
+== scorecard vs the true effects (87 s)
+as of 2026-12-14; treatment vs control; 95% CIs (Welch / delta method)
+
+surge_rule_v1  (n = 20094 treatment / 19906 control riders; SRM p = 0.347 pass)
+  metric               role         control treatment       true   measured                 95% CI        p  CI holds truth
+  booking_conversion   secondary     0.2975    0.2761   -2.00 pp   -2.15 pp   [-2.72 pp, -1.57 pp]    3e-13  yes
+  fare_per_trip        secondary    13.2596   14.3771     +8.00%     +8.43%       [+7.07%, +9.78%]    1e-36  yes
+  revenue_per_rider    primary       9.1030    9.1468     +0.80%     +0.48%       [-2.18%, +3.14%]     0.72  yes
+  cancellation_rate    guardrail     0.0782    0.0754   +0.00 pp   -0.28 pp   [-0.90 pp, +0.34 pp]     0.37  yes  (guardrail: INCONCLUSIVE)
+
+surge_rule_aa  (n = 20035 treatment / 19965 control riders; SRM p = 0.726 pass)
+  metric               role         control treatment       true   measured                 95% CI        p  CI holds truth
+  booking_conversion   secondary     0.2874    0.2861   +0.00 pp   -0.12 pp   [-0.70 pp, +0.45 pp]     0.67  yes
+  fare_per_trip        secondary    13.7914   13.8080     +0.00%     +0.12%       [-1.14%, +1.38%]     0.85  yes
+  revenue_per_rider    primary       9.1639    9.0864     +0.00%     -0.85%       [-3.47%, +1.78%]     0.53  yes
+  cancellation_rate    guardrail     0.0776    0.0760   +0.00 pp   -0.16 pp   [-0.78 pp, +0.46 pp]     0.62  yes  (guardrail: INCONCLUSIVE)
+
+all checks passed
+
+== done (87 s)
+Dashboard: http://localhost:8091/   (experiments surge_rule_v1 and surge_rule_aa)

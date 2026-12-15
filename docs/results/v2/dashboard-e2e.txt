@@ -1,0 +1,30 @@
+# produced by: make dashboard-e2e (on the make demo database abp_demo, after phase 15)
+# date: 2026-12-14T09:20:51Z  commit: bc43662-dirty
+
+go build -o bin/resultsapi ./resultsapi/cmd/resultsapi
+go build -o bin/assignment-server ./assignment/cmd/assignment
+PATH=/home/lyc5dshhh/.local/opt/node/bin:$PATH npm --prefix dashboard run build
+> abplatform-dashboard@0.0.0 build
+> tsc -b && vite build
+transforming...
+✓ built in 291ms
+PATH=/home/lyc5dshhh/.local/opt/node/bin:$PATH DATABASE_URL=postgres://abp:abp@localhost:5432/abp_demo npm --prefix dashboard run e2e
+> abplatform-dashboard@0.0.0 e2e
+> playwright test
+[WebServer] {"time":"2026-12-14T04:20:42.84910601-05:00","level":"INFO","msg":"assignment service started","http":"127.0.0.1:18090","grpc":"127.0.0.1:19095"}
+[WebServer] {"time":"2026-12-14T04:20:42.956299471-05:00","level":"INFO","msg":"results API started","http":"127.0.0.1:18091","admin":"http://127.0.0.1:18090","static":"dist"}
+Running 8 tests using 1 worker
+hillstrom: 8 rows, 40 numbers equal the results table
+  ✓  1 e2e/data.spec.ts:45:3 › scorecard numbers equal the results table: hillstrom (500ms)
+cookie_cats: 3 rows, 15 numbers equal the results table
+  ✓  2 e2e/data.spec.ts:45:3 › scorecard numbers equal the results table: cookie_cats (215ms)
+criteo_uplift: 3 rows, 15 numbers equal the results table
+  ✓  3 e2e/data.spec.ts:45:3 › scorecard numbers equal the results table: criteo_uplift (215ms)
+  ✓  4 e2e/screenshots.spec.ts:9:1 › real datasets: imported experiments (421ms)
+  ✓  5 e2e/screenshots.spec.ts:31:1 › v2 scorecard: direction, Advanced, provenance (528ms)
+[WebServer] {"time":"2026-12-14T04:20:45.670197855-05:00","level":"INFO","msg":"config loaded","version":1}
+  ✓  6 e2e/screenshots.spec.ts:82:1 › admin: unsafe ramp is blocked with the API's message (353ms)
+  -  7 e2e/screenshots.spec.ts:97:1 › live health: auto-kill timeline
+  ✓  8 e2e/smoke.spec.ts:5:1 › list -> experiment -> scorecard (214ms)
+  1 skipped
+  7 passed (3.5s)

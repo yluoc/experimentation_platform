@@ -850,3 +850,60 @@ Each entry: context → options → decision → consequence. Newest last.
   - `pyproject.toml` lost dagster, dagster-webserver and pyspark, and `uv.lock` went from 101 packages to 43 ([after/deps.txt](results/v2/after/deps.txt)). CI no longer installs a JDK. The pipeline image fell from 2.1 GB to 997 MB, and every image is gated on libraries (D51).
   - The golden files are frozen v1 output. An intended change to the SQL output (a new column, a fixed bug) has to regenerate them deliberately, which needs the v1 engine from git history, or a reviewed edit of the JSON. That is the cost of not keeping Spark.
   - Numbers measured with Spark in earlier phases (validation §6, the phase 11 dataset checks, the phase 7 demo) stay in their files, labelled v1 where the docs quote them. Measured before and after numbers are in [before-after.md](results/v2/before-after.md).
+
+## D80. Metric direction, run provenance and the v2 scorecard (phase 15)
+
+- **Context:** the v1 scorecard coloured a lift by its sign, because the data model had no "which way is good". Guardrails had a separate `harmful` field. The v2 plan makes CUPED and mSPRT "advanced" (D73), and asks the dashboard to say how its numbers were computed.
+- **Options:**
+  - **Direction:** (a) add `direction` next to `harmful`; (b) replace `harmful` with `direction` and derive the guardrail's harmful side from it.
+  - **Catalogue in Postgres:** (a) seed rows in the migration; (b) the migration creates the table and every results load upserts it from `analysis/metrics.py`.
+  - **Provenance:** (a) look up the run by `computed_at` in `pipeline_runs`; (b) stamp each results row with the engine, DuckDB version, a hash of `analysis/sql/*.sql`, the run date and the input fingerprint.
+  - **Main table:** (a) keep the CUPED toggle; (b) raw estimates only, CUPED in a collapsed section.
+- **Decision:** (b) in each case.
+  - `direction` is one of `higher_is_better | lower_is_better | neutral`, and `metrics.harmful(m)` derives the guardrail side. A neutral metric cannot be a guardrail (spec validation).
+  - The catalogue upsert runs in the same transaction as the results load, so the rows and the directions the API joins to them never disagree, and no SQL file repeats the catalogue.
+  - `(run_date, input_fingerprint)` identifies the `pipeline_runs` row that wrote a results row. The CLI loads leave the fingerprint NULL, and rows loaded before migration 0007 have no provenance; the API says so (null) rather than guessing.
+  - The API adds `metric_direction`, `verdict` (good, bad, changed, inconclusive) and the provenance fields. It renames nothing: `effect.direction` keeps its v1 meaning (the CI's sign).
+  - The scorecard leads with the raw estimate, because that is what the SQL engine computes in closed form and the reference library checks. The decision basis (CUPED where it applies) still drives the guardrail verdict and BH, and is shown under Advanced.
+- **Consequence:**
+  - A lift is green when it is good, so a latency drop is green and a CTR drop is red. Neutral metrics (pricing's fare per trip, phase 17) show "changed" in blue.
+  - The main table and the guardrail badge can disagree in colour when the raw CI includes 0 but the CUPED one does not. The badge is the decision; the table is the raw estimate.
+  - `make dashboard-e2e` compares every number on the scorecard of the three real datasets with the `results` table read by `psql` ([v2/dashboard-e2e.txt](results/v2/dashboard-e2e.txt)).
+
+
+## D81. Monitoring: kube-prometheus-stack beside the chart, alerts only on scraped metrics (phase 16)
+
+- **Context:** phase 7 left `/metrics` endpoints with scrape annotations, but no Prometheus, no alerts and no dashboards (D50). The v2 plan asks for monitoring on k3d with tested alerts and runbooks, without made-up panels.
+- **Options:**
+  - **Install:** (a) kube-prometheus-stack as a subchart of `abplatform`; (b) its own pinned install (`deploy/monitoring/`), with the app chart shipping only PodMonitors, a PrometheusRule and a dashboard ConfigMap behind flags.
+  - **Consumer lag:** (a) the sink's own `abp_sink_consumer_lag` gauge; (b) the broker's view, high watermark minus the group's committed offset, from Redpanda's `/public_metrics`.
+  - **Pipeline health:** (a) Airflow metrics (StatsD → exporter, or OpenTelemetry → collector); (b) the `pipeline_runs` table, exported by the results API.
+  - **Alert set:** (a) every alert in the original plan; (b) only the ones whose metric is scraped in the cluster.
+- **Decision:** (b) in each case.
+  - The app chart stays installable without the Prometheus Operator CRDs: all three flags are off by default.
+  - The broker keeps counting when the sink is down, and a dead sink exports no gauge, so (a) would go silent exactly when the alert matters.
+  - Airflow 3.4 has no Prometheus endpoint, and a StatsD exporter or OTel collector is one more component. `pipeline_runs` is already the record of each run (written by the DAG's `finish` task), and the results API already has the database pool. Its gauges are computed by one query per scrape, with a 5 s timeout. A failed query makes the scrape fail rather than return stale numbers.
+  - Four alerts: sink lag growing, dead letters, results stale (> 26 h, running experiments only), newest pipeline run failed. Dropped: SDK dropped exposures (the SDK isn't in the cluster), config push errors (no metric, D50), guardrail job checkpointing (not in the chart).
+  - Alertmanager posts to the repo's webhook stub (`pipeline/webhook.py`) in-cluster, so alert payloads can be saved as evidence.
+- **Consequence:**
+  - `make rules-check` (promtool, in CI) tests every alert's firing and non-firing cases against synthetic series.
+  - The freshness SLO's 06:00 deadline has no direct alert: a run that never starts is only caught 26 h later by `ResultsStale` (DESIGN §18). Closing that gap needs Airflow scheduler metrics.
+  - Config propagation p99 is still only measured offline (`make bench`).
+  - `make k3d-demo` narrows the DAG's window (`airflow.pipelineStart`/`pipelineEnd`) while it runs, because Airflow 3.4 schedules no tasks of a paused DAG and unpausing a catchup DAG creates a run for every day since the start date.
+
+## D82. Public module path, the pricing kit, and `metrics` in the admin API (phase 17)
+
+- **Context:** the Go modules were declared as `abplatform/...` (D10), so nothing outside `go.work` could import the SDK. The v2 plan adds a pricing integration kit: an external service that uses the SDK and the platform's analysis.
+- **Options:**
+  - **Module path:** (a) keep local paths and vendor the SDK into consumers; (b) `github.com/yluoc/experimentation_platform/<dir>` for every module, with the SDK at `…/sdk/go`.
+  - **Where the example lives:** (a) a module in `go.work`; (b) its own module outside `go.work`, with `replace` to the checkout.
+  - **Metric list:** (a) pricing metrics in the default set; (b) the admin API's experiment gets the `metrics` column that imported datasets already use (migration 0005).
+  - **The sim's truth:** (a) a price-elasticity demand curve, with the true effects from simulation; (b) the conversion effect fixed (−2 pp) and independent of the fare, so every true effect has a closed form.
+- **Decision:** (b) in each case.
+  - Releases are tagged `proto/vX.Y.Z` and `sdk/go/vX.Y.Z` (`sdk/go/README.md`). No tags exist yet.
+  - The example is built with `GOWORK=off`, so it resolves the SDK the way a consumer does. `TestOutsideModuleImport` does the same from a throwaway module.
+  - `metrics` must include the primary metric and the guardrails, checked after defaults. It is frozen once the experiment starts, like the guardrails.
+  - The demo runs in real time (today, UTC), because the SDK's Kafka records carry the wall clock. Past simulated timestamps would land in `late/`. The 200-seed calibration runs offline: event lines with simulated time, then `replay -mode parquet`.
+- **Consequence:**
+  - The module rename changed no runtime code. `make bench` is unchanged within noise on one core ([v2/module-path/benchcmp.txt](results/v2/module-path/benchcmp.txt)).
+  - The first calibration used `rand.NewPCG(seed, i)` per rider. Consecutive seeds gave correlated streams, so the 200 runs were not independent and looked over-covered. Rider streams are now seeded through SplitMix64 (`RiderRNG`), and the first run is kept, marked superseded.

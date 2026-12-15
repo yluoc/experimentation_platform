@@ -15,7 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"abplatform/sink/internal/sinktest"
+	"github.com/yluoc/experimentation_platform/sink/internal/sinktest"
 )
 
 // Integration tests against Redpanda. Run with `make test-integration`.

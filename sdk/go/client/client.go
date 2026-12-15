@@ -22,11 +22,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"abplatform/sdk/eval"
-	"abplatform/sdk/exposure"
-	"abplatform/sdk/track"
+	"github.com/yluoc/experimentation_platform/sdk/go/eval"
+	"github.com/yluoc/experimentation_platform/sdk/go/exposure"
+	"github.com/yluoc/experimentation_platform/sdk/go/track"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // Options configures a Client.

@@ -22,7 +22,7 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 
-from analysis.metrics import METRICS
+from analysis.metrics import METRICS, harmful
 from analysis.spec import ExperimentSpec
 from analysis.stats.compare import Comparison, compare, welch
 from analysis.stats.cuped import CovariateSums, compare_cuped, fit
@@ -281,7 +281,7 @@ def _decide(spec: ExperimentSpec, day_rows: list[dict]) -> None:
             r["guardrail_status"] = guardrail_status(
                 math.nan if lo is None else lo,
                 math.nan if hi is None else hi,
-                m.harmful or "increase",
+                harmful(m),
                 m.tolerance,
             )
 

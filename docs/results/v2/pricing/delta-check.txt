@@ -1,0 +1,3 @@
+# python -m validation.pricing_delta_check   (3000 replications, 5000 riders per arm)
+booking_conversion   truth -0.020: sd(estimate)/mean SE = 1.016; 95% CI coverage = 0.944 [0.936, 0.952]
+cancellation_rate    truth +0.000: sd(estimate)/mean SE = 0.980; 95% CI coverage = 0.956 [0.948, 0.963]

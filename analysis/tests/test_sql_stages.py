@@ -103,7 +103,15 @@ METRICS_EV = [
 ]
 
 
-def write_topic(con, root: Path, topic: str, rows: list[dict], sub: str = "") -> None:
+def write_topic(
+    con,
+    root: Path,
+    topic: str,
+    rows: list[dict],
+    sub: str = "",
+    unit_type: str = "user_id",
+    experiment_id: int = 1,
+) -> None:
     """One Parquet file per (date, hour), in the sink's directory layout."""
     by_hour: dict = {}
     for r in rows:
@@ -120,13 +128,15 @@ def write_topic(con, root: Path, topic: str, rows: list[dict], sub: str = "") ->
                 " kafka_offset BIGINT)"
             )
             con.executemany(
-                "INSERT INTO t VALUES (?, CAST(? AS TIMESTAMPTZ), ?, 'user_id', 1, 1, ?, 1,"
+                "INSERT INTO t VALUES (?, CAST(? AS TIMESTAMPTZ), ?, ?, ?, 1, ?, 1,"
                 " CAST(? AS TIMESTAMPTZ) + to_seconds(?), ?, ?)",
                 [
                     [
                         r["event_id"],
                         r["ts"],
                         r["unit_id"],
+                        unit_type,
+                        experiment_id,
                         r["variant"],
                         r["ts"],
                         r["ingest_delay_s"],
@@ -143,10 +153,18 @@ def write_topic(con, root: Path, topic: str, rows: list[dict], sub: str = "") ->
                 " kafka_partition INTEGER, kafka_offset BIGINT)"
             )
             con.executemany(
-                "INSERT INTO t VALUES (?, CAST(? AS TIMESTAMPTZ), ?, 'user_id', ?, ?,"
+                "INSERT INTO t VALUES (?, CAST(? AS TIMESTAMPTZ), ?, ?, ?, ?,"
                 " CAST(? AS TIMESTAMPTZ), 0, 0)",
                 [
-                    [r["event_id"], r["ts"], r["unit_id"], r["metric_name"], r["value"], r["ts"]]
+                    [
+                        r["event_id"],
+                        r["ts"],
+                        r["unit_id"],
+                        unit_type,
+                        r["metric_name"],
+                        r["value"],
+                        r["ts"],
+                    ]
                     for r in rs
                 ],
             )

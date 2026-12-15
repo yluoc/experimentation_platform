@@ -62,6 +62,7 @@ test: test-go test-py test-dashboard test-airflow ## Run all unit tests (integra
 .PHONY: test-go
 test-go:
 	go test -race $(GO_PKGS)
+	cd examples/pricing-sim && GOWORK=off go test -race ./...
 
 .PHONY: test-integration
 test-integration: bins ## Run Go and Python tests including Postgres/Redpanda integration tests (needs `make up`)
@@ -257,6 +258,7 @@ lint: lint-go lint-py ## Run golangci-lint, buf lint and ruff
 .PHONY: lint-go
 lint-go:
 	@set -e; for m in $(GO_MODULES); do echo "golangci-lint: $$m"; (cd $$m && golangci-lint run ./...); done
+	@echo "golangci-lint: examples/pricing-sim (GOWORK=off)"; cd examples/pricing-sim && GOWORK=off golangci-lint run ./...
 	cd proto && buf lint
 
 .PHONY: lint-py
@@ -294,6 +296,45 @@ k3d-up: ## k3d cluster + Helm chart (deploy/helm/abplatform), no demo data; dash
 .PHONY: k3d-down
 k3d-down: ## Delete the k3d cluster
 	k3d cluster delete abplatform
+
+.PHONY: monitoring-up
+monitoring-up: ## kube-prometheus-stack + alert receiver on the k3d cluster; switches on the chart's PodMonitors, rules and dashboard (needs `make k3d-up`)
+	deploy/monitoring/up.sh
+
+.PHONY: monitoring-down
+monitoring-down: ## Remove kube-prometheus-stack and the alert receiver; switch the chart's monitoring objects off
+	-helm upgrade abp deploy/helm/abplatform -n abplatform --reuse-values --set metrics.serviceMonitor.enabled=false --set metrics.prometheusRule.enabled=false --set metrics.grafanaDashboard.enabled=false
+	-kubectl -n monitoring delete -f deploy/monitoring/alert-receiver.yaml
+	-helm uninstall kps -n monitoring
+
+.PHONY: k3d-demo
+k3d-demo: ## Hillstrom + Cookie Cats replayed into the k3d cluster's Redpanda, then the Airflow DAG (needs `make k3d-up` and `make datasets`)
+	deploy/k3d-demo.sh
+
+.PHONY: alert-drill
+alert-drill: ## Fire PipelineRunFailed on purpose (a run for a day with no data), wait for the payload, resolve it -> docs/results/v2/alerts (needs make monitoring-up, make k3d-demo)
+	deploy/monitoring/alert-drill.sh
+
+.PHONY: pricing-demo
+pricing-demo: ## Pricing kit: experiments via the admin API, pricing-sim through the SDK and Kafka, Airflow, scorecard vs the true effects -> docs/results/v2/pricing/demo.txt (needs make up)
+	@mkdir -p docs/results/v2/pricing
+	@set -o pipefail; { echo "# make pricing-demo  (deploy/pricing-demo.sh)"; echo "# date: $$(date -u +%FT%TZ)  commit: $$(git rev-parse --short HEAD)$$(git diff --quiet || echo -dirty)"; \
+	  deploy/pricing-demo.sh; } 2>&1 | tee docs/results/v2/pricing/demo.txt
+
+.PHONY: pricing-aa
+pricing-aa: ## Pricing kit calibration: 200-seed A/A (FPR) and A/B (CI coverage), direct to Parquet -> docs/results/v2/pricing/aa_fpr.txt
+	uv run python -m validation.pricing_aa --seeds 200 --riders 10000 --out docs/results/v2/pricing
+
+PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.17.0
+
+.PHONY: docs-check
+docs-check: ## Every number in the README results tables appears in the docs/results file its row links to (deploy/docs_check.py)
+	python3 deploy/docs_check.py README.md
+
+.PHONY: rules-check
+rules-check: ## promtool check + unit tests of the chart's alert rules (deploy/monitoring/tests; Docker)
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" -w /deploy/monitoring/tests --entrypoint /bin/promtool $(PROMETHEUS_IMAGE) check rules ../../helm/abplatform/files/alerts.yaml
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" -w /deploy/monitoring/tests --entrypoint /bin/promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yaml
 
 .PHONY: chart-check
 chart-check: ## helm lint + the chart's migrations.latest is the newest migration

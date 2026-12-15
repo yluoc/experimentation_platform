@@ -26,8 +26,11 @@ type Config struct {
 	// FreshnessGrace is how long after midnight UTC the previous day's
 	// results are expected (default 6h: the daily job starts at 02:00).
 	FreshnessGrace time.Duration
-	Now            func() time.Time
-	Log            *slog.Logger
+	// SQLFilesURL is linked from the "how this was computed" panel (default:
+	// analysis/sql/ on GitHub).
+	SQLFilesURL string
+	Now         func() time.Time
+	Log         *slog.Logger
 }
 
 // Handler returns the results API:
@@ -49,6 +52,9 @@ func Handler(c Config) http.Handler {
 	}
 	if c.Log == nil {
 		c.Log = slog.Default()
+	}
+	if c.SQLFilesURL == "" {
+		c.SQLFilesURL = DefaultSQLFilesURL
 	}
 	a := &api{c: c, s: store{c.Pool}}
 	mux := http.NewServeMux()
@@ -126,12 +132,16 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 
 // ResultsResponse is GET /api/experiments/{id}/results.
 type ResultsResponse struct {
-	Experiment Summary `json:"experiment"`
-	AsOf       *Date   `json:"as_of"`
-	AsOfDates  []Date  `json:"as_of_dates"`
-	Trust      Trust   `json:"trust"` // of the requested date
-	Rows       []Row   `json:"rows"`
+	Experiment Summary    `json:"experiment"`
+	AsOf       *Date      `json:"as_of"`
+	AsOfDates  []Date     `json:"as_of_dates"`
+	Trust      Trust      `json:"trust"` // of the requested date
+	Rows       []Row      `json:"rows"`
+	Provenance Provenance `json:"provenance"` // phase 15: how the rows were computed
 }
+
+// DefaultSQLFilesURL is Config.SQLFilesURL's default.
+const DefaultSQLFilesURL = "https://github.com/yluoc/experimentation_platform/tree/main/analysis/sql"
 
 func (a *api) results(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
@@ -180,6 +190,17 @@ func (a *api) results(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Trust = TrustOf(out.Rows)
+	out.Provenance = provenanceOf(out.Rows, out.AsOfDates)
+	out.Provenance.WindowEnd = out.AsOf
+	out.Provenance.SQLFiles = a.c.SQLFilesURL
+	if out.Provenance.ProducedBy, err = a.s.producingRun(ctx, out.Provenance.RunDate, out.Provenance.InputFingerprint); err != nil {
+		a.respond(w, r, nil, err)
+		return
+	}
+	if out.Provenance.LastRun, err = a.s.lastRun(ctx); err != nil {
+		a.respond(w, r, nil, err)
+		return
+	}
 	a.respond(w, r, out, nil)
 }
 

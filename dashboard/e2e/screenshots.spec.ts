@@ -20,9 +20,29 @@ test("real datasets: imported experiments", async ({ page, request }) => {
   }
   if (byKey.has("cookie_cats")) {
     await page.goto(`/#/experiments/${byKey.get("cookie_cats")}/scorecard`);
+    await page.getByText(/^Advanced/).click(); // phase 15: CUPED lives in the Advanced section
     await expect(page.getByTestId("cuped-na")).toContainText("CUPED not applicable");
     await page.screenshot({ path: `${OUT}/11-cookie-cats-cuped-na.png`, fullPage: true });
   }
+});
+
+// Phase 15 (v2 scorecard): direction-aware colours and CI bars, the Advanced
+// section open, and the "How this was computed" panel.
+test("v2 scorecard: direction, Advanced, provenance", async ({ page, request }) => {
+  const exps = (await (await request.get("/api/experiments")).json()) as { id: number; key: string }[];
+  const id = (k: string) => exps.find((e) => e.key === k)?.id;
+  test.skip(!id("hillstrom") || !id("criteo_uplift"), "run `make demo` (real datasets) first");
+  await page.goto(`/#/experiments/${id("hillstrom")}/scorecard`);
+  await expect(page.getByTestId("row-spend-mens_email").getByTestId("ci-bar")).toBeVisible();
+  await page.screenshot({ path: `${OUT}/12-v2-scorecard-direction.png`, fullPage: true });
+  await page.getByText(/^Advanced/).click();
+  await expect(page.getByTestId("adv-spend-mens_email")).toBeVisible();
+  await page.screenshot({ path: `${OUT}/13-v2-advanced-section.png`, fullPage: true });
+  await page.goto(`/#/experiments/${id("criteo_uplift")}/scorecard`);
+  await page.getByText("How this was computed").click();
+  await expect(page.getByTestId("prov-engine")).toContainText("duckdb");
+  await page.getByTestId("provenance").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${OUT}/14-v2-how-computed.png`, fullPage: true });
 });
 
 // A running experiment in its own layer, created through the admin API once

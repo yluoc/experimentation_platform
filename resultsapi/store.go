@@ -17,7 +17,9 @@ const rowColumns = `as_of_date, variant, is_control, metric, metric_kind, metric
 	rel_ci_high, p_value, cuped_mean, cuped_control_mean, cuped_abs_effect, cuped_abs_ci_low,
 	cuped_abs_ci_high, cuped_rel_effect, cuped_rel_ci_low, cuped_rel_ci_high, cuped_p_value,
 	variance_reduction, decision_basis, p_value_bh, always_valid_p, srm_p_value, srm_flag,
-	guardrail_status, n_multi_variant, n_no_pre, alpha, trust_status, untrusted_reasons, computed_at`
+	guardrail_status, n_multi_variant, n_no_pre, alpha, trust_status, untrusted_reasons, computed_at,
+	(SELECT c.direction FROM metric_catalog c WHERE c.metric = results.metric) AS metric_direction,
+	engine, engine_version, sql_version, run_date, input_fingerprint`
 
 // rowOrder: primary, secondary, guardrail; then metric; control first.
 const rowOrder = `as_of_date,
@@ -32,6 +34,7 @@ func scanRow(r pgx.CollectableRow) (Row, error) {
 func scanRowWith(r pgx.CollectableRow, lead ...any) (Row, error) {
 	var x Row
 	var asOf time.Time
+	var runDate *time.Time
 	nums := []*Num{&x.Mean, &x.ControlMean, &x.AbsEffect, &x.AbsCILow, &x.AbsCIHigh, &x.RelEffect,
 		&x.RelCILow, &x.RelCIHigh, &x.PValue, &x.CupedMean, &x.CupedControlMean, &x.CupedAbsEffect,
 		&x.CupedAbsCILow, &x.CupedAbsCIHigh, &x.CupedRelEffect, &x.CupedRelCILow, &x.CupedRelCIHigh,
@@ -42,11 +45,16 @@ func scanRowWith(r pgx.CollectableRow, lead ...any) (Row, error) {
 		&f[7], &f[8], &f[9], &f[10], &f[11], &f[12],
 		&f[13], &f[14], &f[15], &f[16], &f[17],
 		&f[18], &x.DecisionBasis, &f[19], &f[20], &f[21], &x.SRMFlag,
-		&x.GuardrailStatus, &x.NMultiVariant, &x.NNoPre, &x.Alpha, &x.TrustStatus, &x.UntrustedReasons, &x.ComputedAt)
+		&x.GuardrailStatus, &x.NMultiVariant, &x.NNoPre, &x.Alpha, &x.TrustStatus, &x.UntrustedReasons, &x.ComputedAt,
+		&x.MetricDirection, &x.Engine, &x.EngineVersion, &x.SQLVersion, &runDate, &x.InputFingerprint)
 	if err := r.Scan(dest...); err != nil {
 		return x, err
 	}
 	x.AsOf = day(asOf)
+	if runDate != nil {
+		d := day(*runDate)
+		x.RunDate = &d
+	}
 	x.ComputedAt = x.ComputedAt.UTC()
 	for i, dst := range nums {
 		*dst = num(f[i])
@@ -54,6 +62,7 @@ func scanRowWith(r pgx.CollectableRow, lead ...any) (Row, error) {
 	if x.UntrustedReasons == nil {
 		x.UntrustedReasons = []string{}
 	}
+	x.Verdict = x.DecisionEffect().Verdict
 	return x, nil
 }
 
@@ -191,4 +200,40 @@ func utc(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
+}
+
+// producingRun returns the pipeline_runs row with this run date and input
+// fingerprint (the run that wrote a results row); nil if either is unknown
+// (rows loaded by the analysis CLI, or before migration 0007).
+func (s store) producingRun(ctx context.Context, date *Date, fingerprint *string) (*PipelineRun, error) {
+	if date == nil || fingerprint == nil {
+		return nil, nil
+	}
+	return s.pipelineRun(ctx, ` WHERE run_date = $1 AND input_fingerprint = $2`, date.Time, *fingerprint)
+}
+
+// lastRun returns the newest pipeline_runs row of any date.
+func (s store) lastRun(ctx context.Context) (*PipelineRun, error) { return s.pipelineRun(ctx, "") }
+
+func (s store) pipelineRun(ctx context.Context, where string, args ...any) (*PipelineRun, error) {
+	q := `SELECT run_date, status, trigger, run_id, engine, input_fingerprint, started_at, finished_at, error
+		FROM pipeline_runs` + where + ` ORDER BY id DESC LIMIT 1`
+	var p PipelineRun
+	var rd time.Time
+	var errText *string
+	err := s.pool.QueryRow(ctx, q, args...).Scan(&rd, &p.Status, &p.Trigger, &p.RunID, &p.Engine,
+		&p.InputFingerprint, &p.StartedAt, &p.FinishedAt, &errText)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.RunDate = day(rd)
+	p.StartedAt = p.StartedAt.UTC()
+	p.FinishedAt = utc(p.FinishedAt)
+	if errText != nil {
+		p.Error = *errText
+	}
+	return &p, nil
 }

@@ -1,0 +1,109 @@
+# Phase 1 benchmarks, produced by: make bench
+# date: 2026-12-14T10:26:55Z  commit: 07b848d-dirty
+# go version go1.27.4 linux/amd64
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics
+# logical cpus: 24  physical cores: 12
+# os: Linux 6.6.87.2-microsoft-standard-WSL2
+
+$ go test ./sdk/go/eval/ -run "^$" -bench "GetVariant$|EvaluateAll" -benchmem -count 5 -cpu 1
+goos: linux
+goarch: amd64
+pkg: github.com/yluoc/experimentation_platform/sdk/go/eval
+cpu: AMD Ryzen 9 7845HX with Radeon Graphics        
+BenchmarkGetVariant/experiments=1         	21563984	        56.44 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=1         	22251601	        58.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=1         	22347836	        54.52 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=1         	21585450	        54.30 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=1         	22416992	        54.39 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=10        	23548785	        50.31 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=10        	24020337	        50.50 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=10        	23558414	        50.71 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=10        	23906348	        50.79 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=10        	23782879	        50.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=100       	20607276	        55.34 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=100       	21719529	        55.32 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=100       	21730443	        56.14 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=100       	21490773	        55.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetVariant/experiments=100       	21948590	        55.75 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=1        	28324264	        41.52 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=1        	28522062	        41.73 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=1        	29210259	        41.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=1        	28751479	        41.96 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=1        	27921819	        42.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=10       	11573263	       104.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=10       	11379954	       106.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=10       	11401648	       105.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=10       	11398848	       105.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=10       	11507437	       105.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=100      	 1212270	       990.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=100      	 1213346	       990.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=100      	 1000000	      1089 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=100      	 1207172	       992.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluateAll/experiments=100      	 1000000	      1005 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/yluoc/experimentation_platform/sdk/go/eval	35.863s
+$ go test ./sdk/go/eval/ -run "^$" -bench GetVariantParallel -benchmem -count 5 -cpu 1,4,12,$(nproc)
+goos: linux
+goarch: amd64
+pkg: github.com/yluoc/experimentation_platform/sdk/go/eval
+cpu: AMD Ryzen 9 7845HX with Radeon Graphics        
+BenchmarkGetVariantParallel       	25016562	        48.59 ns/op	  20580358 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel       	24659872	        51.55 ns/op	  19397888 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel       	24058598	        48.94 ns/op	  20433653 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel       	24541465	        49.25 ns/op	  20303370 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel       	24608007	        48.46 ns/op	  20636768 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-4     	84141606	        13.31 ns/op	  18786866 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-4     	93541548	        13.33 ns/op	  18756640 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-4     	84894603	        13.95 ns/op	  17924910 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-4     	80686240	        13.16 ns/op	  19002424 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-4     	92994484	        13.18 ns/op	  18962186 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-12    	248698270	         4.988 ns/op	  16707481 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-12    	208374790	         5.078 ns/op	  16411380 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-12    	235817106	         4.959 ns/op	  16805522 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-12    	239976044	         6.514 ns/op	  12792574 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-12    	192775491	         5.255 ns/op	  15858062 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-24    	322236046	         4.600 ns/op	   9057051 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-24    	330682722	         3.668 ns/op	  11360402 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-24    	279850208	         4.293 ns/op	   9706373 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-24    	312572654	         4.869 ns/op	   8558218 evals/s/core	       0 B/op	       0 allocs/op
+BenchmarkGetVariantParallel-24    	291917380	         3.806 ns/op	  10948993 evals/s/core	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/yluoc/experimentation_platform/sdk/go/eval	31.964s
+$ go test ./sdk/go/client/ ./sdk/go/exposure/ -run "^$" -bench . -benchmem -count 5 -cpu 1
+goos: linux
+goarch: amd64
+pkg: github.com/yluoc/experimentation_platform/sdk/go/client
+cpu: AMD Ryzen 9 7845HX with Radeon Graphics        
+BenchmarkClientGetVariant 	10052307	       118.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkClientGetVariant 	10169515	       118.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkClientGetVariant 	10065261	       118.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkClientGetVariant 	 9985053	       118.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkClientGetVariant 	10155304	       118.1 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/yluoc/experimentation_platform/sdk/go/client	6.012s
+goos: linux
+goarch: amd64
+pkg: github.com/yluoc/experimentation_platform/sdk/go/exposure
+cpu: AMD Ryzen 9 7845HX with Radeon Graphics        
+BenchmarkLogDeduped 	40153380	        29.83 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLogDeduped 	39185220	        29.78 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLogDeduped 	40615354	        28.79 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLogDeduped 	41920513	        28.82 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLogDeduped 	42030081	        28.82 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/yluoc/experimentation_platform/sdk/go/exposure	6.009s
+$ ABP_BENCH_OUT=docs/results/v2/module-path/bench.txt go test ./assignment/e2e/ -run TestPropagationLatency -count=1
+config propagation (admin POST /ramp -> SDK installed snapshot), n=100 publishes:
+  min=12.825319ms p50=14.582937ms p90=16.316727ms p99=17.468889ms max=27.390626ms
+  GOMAXPROCS=24; raw latencies (ms, in publish order):
+  17.212 27.390 14.870 15.547 15.849 14.999 15.544 15.576 16.435 15.360
+  14.770 17.468 16.914 15.630 14.670 14.528 16.013 15.599 15.032 14.428
+  13.406 13.664 13.245 14.102 14.139 14.304 13.679 15.281 15.214 13.483
+  14.231 13.866 14.855 14.375 14.595 14.159 14.022 13.892 13.652 14.251
+  16.000 14.604 13.667 13.007 13.784 13.671 14.503 14.185 13.555 14.026
+  12.850 13.233 13.683 14.585 13.601 13.983 13.532 15.103 15.276 15.085
+  14.831 15.221 15.051 15.443 15.547 15.985 16.501 15.035 16.678 16.226
+  16.821 14.576 14.024 14.715 15.108 16.316 16.556 15.426 15.945 16.206
+  13.664 13.277 13.916 13.587 13.439 14.211 13.791 14.383 13.974 14.185
+  13.697 14.671 14.303 17.230 13.689 13.072 14.582 12.825 14.285 14.851
+ 

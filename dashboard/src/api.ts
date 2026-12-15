@@ -11,7 +11,16 @@ export interface Effect {
   rel_ci_high: Num;
   p_value: Num;
   direction: "positive" | "negative" | "neutral";
+  /** Phase 15: the sign judged by the metric's direction. */
+  verdict?: Verdict;
 }
+
+/** A metric's good direction (analysis/metrics.py, Postgres metric_catalog). */
+export type MetricDirection = "higher_is_better" | "lower_is_better" | "neutral";
+
+/** good / bad: the CI excludes 0 on the good / bad side; changed: it excludes 0
+ * for a neutral metric; inconclusive: the CI includes 0. */
+export type Verdict = "good" | "bad" | "changed" | "inconclusive";
 
 export interface Trust {
   status: "trusted" | "untrusted" | "pending" | "no_results";
@@ -86,6 +95,40 @@ export interface Row {
   guardrail_status: "PASS" | "FAIL" | "INCONCLUSIVE" | null;
   alpha: number;
   trust_status: "trusted" | "untrusted" | null;
+  // Phase 15 (migration 0007); absent or null for older rows.
+  metric_direction?: MetricDirection | null;
+  verdict?: Verdict;
+  engine?: string | null;
+  engine_version?: string | null;
+  sql_version?: string | null;
+  run_date?: string | null;
+  input_fingerprint?: string | null;
+}
+
+export interface PipelineRun {
+  run_date: string;
+  status: "running" | "success" | "failed";
+  trigger: string;
+  run_id: string;
+  engine: string;
+  input_fingerprint: string;
+  started_at: string;
+  finished_at: string | null;
+  error?: string;
+}
+
+/** "How this was computed" (results API, phase 15). */
+export interface Provenance {
+  window_start: string | null;
+  window_end: string | null;
+  run_date: string | null;
+  engine: string | null;
+  engine_version: string | null;
+  sql_version: string | null;
+  input_fingerprint: string | null;
+  produced_by: PipelineRun | null;
+  last_run: PipelineRun | null;
+  sql_files: string;
 }
 
 export interface ResultsResponse {
@@ -94,6 +137,7 @@ export interface ResultsResponse {
   as_of_dates: string[];
   trust: Trust;
   rows: Row[];
+  provenance?: Provenance;
 }
 
 export interface TimeseriesPoint {

@@ -1,0 +1,50 @@
+# Prometheus rules for abplatform (phase 16). Plain rule groups: the chart's
+# PrometheusRule (templates/monitoring.yaml) embeds this file, and
+# `make rules-check` runs `promtool test rules` on it (deploy/monitoring/tests/).
+# Only alerts whose metric is scraped in the cluster (docs/runbooks/README.md).
+# One group: rules in a group run in order, so the alerts see this
+# evaluation's recorded lag, not the previous one.
+groups:
+  - name: abplatform
+    rules:
+      # Unconsumed records of the sink's group, measured by the broker (Redpanda),
+      # so it keeps rising while the sink is down. High watermark minus the
+      # group's committed offset, summed over both topics' partitions.
+      - record: abp:sink_consumer_lag:sum
+        expr: |
+          sum(redpanda_kafka_max_offset{redpanda_topic=~"exposures\\.v1|metrics\\.v1"})
+          - on()
+          sum(redpanda_kafka_consumer_group_committed_offset{redpanda_group=~"abp-sink.*",redpanda_topic=~"exposures\\.v1|metrics\\.v1"})
+      - alert: SinkConsumerLagGrowing
+        expr: abp:sink_consumer_lag:sum > 10000 and delta(abp:sink_consumer_lag:sum[10m]) >= 0
+        for: 5m
+        labels: { severity: warning, team: abplatform }
+        annotations:
+          summary: "Sink is not draining Kafka: {{ $value | humanize }} records behind"
+          description: "The sink's consumer group is more than 10,000 records behind and has not caught up for 15 minutes. New events are not reaching Parquet, so tomorrow's analysis will miss them."
+          runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/sink-consumer-lag.md
+
+      - alert: SinkDeadLetters
+        expr: increase(abp_sink_dead_lettered_total[10m]) > 0
+        labels: { severity: warning, team: abplatform }
+        annotations:
+          summary: "Sink dead-lettered {{ $value | humanize }} records in 10 minutes"
+          description: "Records that could not be decoded were sent to deadletter.v1 instead of Parquet."
+          runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/sink-dead-letters.md
+
+      - alert: ResultsStale
+        expr: time() - abp_results_latest_run_timestamp_seconds{status="running"} > 26 * 3600
+        for: 10m
+        labels: { severity: warning, team: abplatform }
+        annotations:
+          summary: "Results of {{ $labels.experiment }} are {{ $value | humanizeDuration }} old"
+          description: "No successful pipeline run has written results for this running experiment in 26 hours (daily run at 02:00 UTC plus slack)."
+          runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/results-stale.md
+
+      - alert: PipelineRunFailed
+        expr: abp_pipeline_last_run_success == 0
+        labels: { severity: critical, team: abplatform }
+        annotations:
+          summary: "The newest pipeline run failed"
+          description: "The newest finished abplatform_daily run is marked failed in pipeline_runs: a blocking check (freshness, schema) or a task error. Results for that date were not updated."
+          runbook_url: https://github.com/yluoc/experimentation_platform/blob/main/docs/runbooks/pipeline-run-failed.md

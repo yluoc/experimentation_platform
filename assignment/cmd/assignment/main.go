@@ -18,11 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 
-	"abplatform/assignment/admin"
-	"abplatform/assignment/configstream"
-	"abplatform/assignment/store"
+	"github.com/yluoc/experimentation_platform/assignment/admin"
+	"github.com/yluoc/experimentation_platform/assignment/configstream"
+	"github.com/yluoc/experimentation_platform/assignment/store"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 func main() {

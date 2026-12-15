@@ -14,7 +14,7 @@
 #                               between the two)
 #
 # Environment: ABP_DATABASE_URL, BROKERS, RUN (run dir), ABP_RAW_DIR,
-# CRITEO_SAMPLE, DATASETS_LAST.
+# CRITEO_SAMPLE, DATASETS_LAST, DATASETS (default: all three).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -51,7 +51,7 @@ datasets)
   rm -rf -- "${RUN:?}"
   mkdir -p "$RUN"
   names=()
-  for key in hillstrom cookie_cats criteo_uplift; do
+  for key in ${DATASETS:-hillstrom cookie_cats criteo_uplift}; do
     sample=(); [[ $key == criteo_uplift ]] && sample=(--sample "$CRITEO_SAMPLE")
     python -m datasets adapt "$key" "${sample[@]}" --out "$RUN/datasets" | tee -a "$RUN/adapt.log"
   done

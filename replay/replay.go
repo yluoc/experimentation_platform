@@ -15,7 +15,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"abplatform/sink/eventline"
+	"github.com/yluoc/experimentation_platform/sink/eventline"
 )
 
 // Producer is the part of *kgo.Client replay uses.

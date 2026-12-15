@@ -34,3 +34,13 @@ Raw output of every command whose numbers are quoted in the docs. Each file star
 | `v2/parity-golden.txt` | `make parity-report` since phase 14: the SQL engine vs the golden files frozen from v1 Spark | DECISIONS D79 |
 | `v2/analysis-bench-sql.txt` | `make bench-analysis` since phase 14 (SQL engine only) | PROGRESS phase 14 |
 | `v2/validation/e2e.{txt,json}` | `make validate-kafka VAL_OUT=docs/results/v2/validation` (§6 with the SQL engine) | VALIDATION §6, PROGRESS phase 14 |
+| `v2/dashboard-e2e.txt` | `make dashboard-e2e` on the `make demo` database (scorecard numbers vs the `results` table, screenshots 09–14) | PROGRESS phase 15, DECISIONS D80 |
+| `v2/monitoring/monitoring-up.txt`, `v2/monitoring/k3d-demo.txt` | `make monitoring-up`; `make k3d-demo` (Hillstrom + Cookie Cats through the k3d cluster, then the DAG) | PROGRESS phase 16 |
+| `v2/grafana/panels.txt` | `python3 deploy/monitoring/check_panels.py --range 1h` (every Grafana query returns data) | PROGRESS phase 16 |
+| `v2/alerts/{drill.txt,timeline.txt,receiver-alerts.jsonl,prometheus-alerts-firing.json}` | `make alert-drill` (PipelineRunFailed fired on purpose and resolved: payloads and timing) | PROGRESS phase 16, DESIGN §18, runbooks |
+| `v2/module-path/bench.txt`, `v2/module-path/benchcmp.txt` | `make bench` after the phase 17 module rename; `python3 deploy/benchcmp.py docs/results/phase1-bench.txt docs/results/v2/module-path/bench.txt` | PROGRESS phase 17, D82 |
+| `v2/pricing/demo.txt` | `make pricing-demo` (pricing-sim through the SDK, Kafka, sink and Airflow; scorecard vs the true effects) | PROGRESS phase 17, README, INTEGRATION_PRICING |
+| `v2/pricing/aa_fpr.txt`, `v2/pricing/aa_runs.csv` | `make pricing-aa` (200 seeds: A/A false-positive rate, A/B CI coverage) | PROGRESS phase 17, README |
+| `v2/pricing/seeds-201-600/` | `uv run python -m validation.pricing_aa --seeds 400 --first-seed 201 --riders 10000 --out docs/results/v2/pricing/seeds-201-600` (400 more seeds, same model) | PROGRESS phase 17 |
+| `v2/pricing/delta-check.txt` | `uv run python -m validation.pricing_delta_check` (independent numpy check of the delta method on the pricing model) | PROGRESS phase 17 |
+| `v2/pricing/aa_fpr_correlated_seeds.txt` | superseded first run of `make pricing-aa` with correlated rider seeds (header explains) | PROGRESS phase 17, AI_USAGE |

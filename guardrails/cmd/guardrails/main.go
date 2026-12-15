@@ -23,9 +23,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"abplatform/guardrails/actions"
-	"abplatform/guardrails/engine"
-	"abplatform/guardrails/job"
+	"github.com/yluoc/experimentation_platform/guardrails/actions"
+	"github.com/yluoc/experimentation_platform/guardrails/engine"
+	"github.com/yluoc/experimentation_platform/guardrails/job"
 )
 
 func main() {

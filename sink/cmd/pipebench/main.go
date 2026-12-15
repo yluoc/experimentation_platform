@@ -28,9 +28,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
-	"abplatform/sink/batch"
-	"abplatform/sink/consumer"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
+	"github.com/yluoc/experimentation_platform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/consumer"
 )
 
 func main() {

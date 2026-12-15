@@ -674,21 +674,21 @@ The phase sections above describe the project as it was at the end of each phase
 - **Kept:** the simulator and `make validate` / `validate-nightly`, `make guardrail-bench` / `guardrail-demo`, every test that uses generated data, and the phase 2–6 results files as records.
 - **`make dashboard-e2e`** runs on the `make demo` database (`E2E_DATABASE_URL`, default `abp_demo`).
 
-## Phase 12–18 (v2): planned
+## Phase 12–18 (v2): done
 
-The project is re-scoped to v2: DuckDB SQL replaces PySpark, Airflow replaces Dagster, PySpark/JRE/Dagster leave the stack, and CUPED/mSPRT become "advanced" columns. The full plan, with each phase's definition of done, is in [PLAN_V2.md](PLAN_V2.md); the decisions are D70–D75. Nothing below is built yet. The "before" numbers measured at HEAD `67bd937` are in `results/v2/before/`.
+The project was re-scoped to v2: DuckDB SQL replaces PySpark, Airflow replaces Dagster, PySpark/JRE/Dagster leave the stack, and CUPED/mSPRT become "advanced" columns. The full plan, with each phase's definition of done, is in [PLAN_V2.md](PLAN_V2.md); the decisions are D70–D82. The "before" numbers measured at HEAD `67bd937` are in `results/v2/before/`. All seven phases are done (2026-12-14); each has its own section below.
 
-| Phase | What | Status |
+| Phase | What | How to check it |
 |---|---|---|
-| 12 | SQL analysis engine (DuckDB) and parity with the reference library and Spark | **done** (below) |
-| 13 | Airflow replaces Dagster (`pipeline/` + `airflow/dags/`, `pipeline_runs` table) | **done** (below) |
-| 14 | Remove PySpark and Dagster; images, compose, Helm, CI; before/after numbers | **done** (below) |
-| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | planned |
-| 16 | Observability on k3d: Prometheus, Grafana, alert rules, runbooks | planned |
-| 17 | Go module path fix and the pricing integration kit | planned |
-| 18 | README, docs and resume bullets with re-measured numbers | planned |
+| 12 | SQL analysis engine (DuckDB) and parity with the reference library and Spark | `make test-py`; `make parity-report`; `make datasets-check` |
+| 13 | Airflow replaces Dagster (`pipeline/` + `airflow/dags/`, `pipeline_runs` table) | `make test-airflow`; `make up && make pipeline-demo` |
+| 14 | Remove PySpark and Dagster; images, compose, Helm, CI; before/after numbers | `make images scan`; `make up && make demo`; [before-after.md](results/v2/before-after.md) |
+| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | `make test-dashboard`; `make dashboard-e2e` on the demo database |
+| 16 | Observability on k3d: Prometheus, Grafana, alert rules, runbooks | `make rules-check`; `make k3d-up monitoring-up k3d-demo alert-drill` |
+| 17 | Go module path fix and the pricing integration kit | `make proto-check lint test`; `make up && make pricing-demo`; `make pricing-aa` |
+| 18 | README, docs and resume bullets with re-measured numbers | `make docs-check` |
 
-Items moved here from "Notes for later", because a v2 phase resolves them:
+Items moved here from "Notes for later", resolved by the phase named:
 - **Phase 17:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10).
 - **Phase 15:** metric direction in the data model (phase 6 known issue, D43); the scorecard will colour by direction, not by sign. Screenshot 07 predates the wider CI-chart label column; phase 15 regenerates the screenshots with `make dashboard-e2e`.
 - **Phase 12:** the full-Criteo Spark runtime (214 s, phase 11 known issue) has no raw output file; `make bench-analysis` measures it.
@@ -911,6 +911,241 @@ bash docs/results/v2/after/measure_after.sh   # re-measure make test and make de
 - **One accepted Trivy finding** in the `airflow` image (CVE-2025-47273, D51).
 - **CI hasn't run on this tree:** nothing is committed or pushed.
 - **Remaining `spark|dagster|jre|jdk` hits** outside DECISIONS, PROGRESS, PLAN_V2, AI_USAGE and earlier results are v1 labels next to v1-measured numbers (README, DESIGN, VALIDATION, DATASET_RESULTS, RESUME_BULLETS, CLAUDE.md). Code, configs, scripts and workflows have none.
+
+## Phase 15 (v2): results schema, API and dashboard (done)
+
+### What's done
+- **Metric direction (D80):** `direction` (`higher_is_better | lower_is_better | neutral`) replaces `harmful` in `analysis/metrics.py`. Guardrails derive their harmful side from it (`metrics.harmful`), and a neutral metric can't be a guardrail. `dashboard/src/metrics.json` carries it too.
+- **Migration 0007** (`0007_metric_catalog.sql`; Helm `migrations.latest` updated):
+  - the `metric_catalog` table, upserted from `analysis/metrics.py` in the same transaction as every results load;
+  - provenance columns on `results`: `engine`, `engine_version`, `sql_version` (a hash of `analysis/sql/*.sql`), `run_date` and `input_fingerprint`. The pipeline's `load` stamps the run's fingerprint; the CLI leaves it NULL.
+- **Results API:**
+  - Every row adds `metric_direction`, `verdict` (good, bad, changed, inconclusive) and the provenance fields; headlines add `effect.verdict`.
+  - `GET …/results` adds a `provenance` block: the as-of window, engine and SQL version, the `pipeline_runs` row that wrote the rows, the newest pipeline run, and the SQL link (`SQLFilesURL`).
+  - Nothing is renamed: `effect.direction` is still the CI's sign.
+- **Dashboard:**
+  - The scorecard leads with control mean, treatment mean, relative lift, CI with a CI bar, and p (raw estimate), coloured by direction (↑/↓ marks the metric's direction).
+  - A collapsed Advanced section holds the CUPED lift, CI and p, the variance reduction, always-valid p, BH-adjusted p and the decision basis. It still says "CUPED not applicable" (D62).
+  - A collapsed "How this was computed" panel. The SRM banner still blocks. The list colours the headline lift by verdict, and the forest plot uses the same colours.
+- **Playwright** `e2e/data.spec.ts`: for the three real datasets it reads the `results` table with `psql` and the page, and compares every number shown (means, lift, CI, p).
+
+### Measured
+- **`make dashboard-e2e`** on the `make demo` database: 7 passed, 1 skipped (the auto-kill screenshot needs `make guardrail-demo`). The scorecard numbers equal the table: Hillstrom 8 rows / 40 numbers, Cookie Cats 3 / 15, Criteo 3 / 15 ([v2/dashboard-e2e.txt](results/v2/dashboard-e2e.txt)).
+- **`make demo`:** 158 s, with provenance on every row (engine `sql`, `duckdb 2.0.1`, SQL version `833c0fa99692`, run date 2026-11-22, the run's fingerprint) and 14 catalogue rows.
+
+### Screenshots (new)
+- `docs/screenshots/12-v2-scorecard-direction.png`: Hillstrom, direction colours and CI bars.
+- `docs/screenshots/13-v2-advanced-section.png`: the Advanced section open.
+- `docs/screenshots/14-v2-how-computed.png`: Criteo with the provenance panel open.
+- Regenerated: `09`, `10`, `11` (Cookie Cats now opens Advanced to show "CUPED not applicable").
+
+### Tests (all pass)
+- `make test`: Python 186 passed / 11 skipped, Vitest 51 (`Scorecard.test.tsx`: direction colouring, API direction over the catalogue, the Advanced section, CUPED n/a; `Provenance.test.tsx`), Airflow image 9.
+- `make test-integration`: Python 197 passed; Go `resultsapi` `TestDirectionAndProvenance` (every new field, the producing and newest runs, rows without provenance) and `TestVerdict`; `analysis/tests/test_e2e.py` checks the provenance and the catalogue in Postgres.
+
+### How to run
+```bash
+make up && make demo          # loads the datasets with provenance
+make dashboard-e2e            # smoke, number check, screenshots -> docs/screenshots/
+curl -s localhost:8091/api/experiments/900/results | jq '.provenance, .rows[0].metric_direction, .rows[0].verdict'
+```
+
+### Known issues / left
+- Rows loaded before migration 0007 have no provenance; the panel says so.
+- The main table shows the raw estimate while the guardrail badge uses the decision basis (CUPED where it applies), so their colours can differ (D80).
+
+## Phase 16 (v2): observability on k3d (done)
+
+### What's done
+- **Monitoring stack** (`deploy/monitoring/`, `make monitoring-up` / `monitoring-down`): kube-prometheus-stack 96.2.1 (Prometheus v3.17.0, Grafana 13.4.0, Alertmanager v0.35.1) in the `monitoring` namespace, with laptop-sized limits. The k3s components without endpoints, node-exporter, kube-state-metrics and the default rules are off. Alertmanager posts to an in-cluster `alert-receiver` (the repo's `pipeline/webhook.py`). It is separate from the abplatform chart (D81).
+- **Chart** (`templates/monitoring.yaml`, flags off by default; the scrape annotations are unchanged):
+  - PodMonitors for assignment, results API, sink and Redpanda's `/public_metrics` (`metrics.serviceMonitor.enabled`);
+  - a PrometheusRule from `files/alerts.yaml` (`metrics.prometheusRule.enabled`);
+  - a Grafana dashboard ConfigMap for the sidecar (`metrics.grafanaDashboard.enabled`).
+
+  Airflow 3.4 has no Prometheus endpoint and isn't scraped. `MONITORING=1 make k3d-up` keeps the flags on. A new value, `airflow.pipelineEnd`, bounds the DAG's window.
+- **Results API metrics** (`resultsapi/pipelinemetrics.go`): `abp_results_latest_run_timestamp_seconds{experiment,status}`, `abp_pipeline_last_run_success`, `abp_pipeline_last_run_timestamp_seconds` and `abp_pipeline_runs{status}`, read from `results` ⋈ `pipeline_runs` once per scrape.
+- **Sink:** the per-topic error counters (dead-lettered, decode errors, late, clock skew) now start at 0. Before, a healthy sink exported no such series, so the dashboard showed "no data". It also meant `increase()` in `SinkDeadLetters` couldn't see the first dead letter.
+- **Alerts:** `SinkConsumerLagGrowing` (broker-side lag), `SinkDeadLetters`, `ResultsStale` (> 26 h, running experiments), `PipelineRunFailed`. Each has a runbook in [`docs/runbooks/`](runbooks/README.md), which also lists the alerts dropped and why.
+- **promtool tests:** `deploy/monitoring/tests/alerts_test.yaml`, run by `make rules-check` (in CI).
+- **Grafana dashboard** (10 panels): Kafka in, lag (broker vs sink), Parquet writes, dead letters/late, HTTP rate and p99, results age, newest run and its age, runs by status.
+- **Demo on k3d** (`make k3d-demo`): Hillstrom and Cookie Cats replayed into the cluster's Redpanda from a work pod, sink, then `abplatform_daily` for 2026-11-22. Criteo (3.1 GB raw) is left out.
+- **Alert drill** (`make alert-drill`): fires `PipelineRunFailed` with a run for a day with no data, then resolves it with a successful run, and saves everything to `docs/results/v2/alerts/`.
+- **Docs:** DESIGN §18 (monitoring and the SLOs: results by 06:00 UTC, config propagation p99 < 100 ms, and how each is measured), D81.
+
+### Measured
+- **Alert drill** ([v2/alerts/timeline.txt](results/v2/alerts/timeline.txt), [drill.txt](results/v2/alerts/drill.txt), payloads in [receiver-alerts.jsonl](results/v2/alerts/receiver-alerts.jsonl)): run marked failed at 10:14:42Z.
+
+  | Step | Time after the failure |
+  |---|---|
+  | Metric showed 0 | +10 s |
+  | Alert firing | +25 s |
+  | Alertmanager payload received by the webhook | +41 s |
+  | Resolved notification | 47 s after the successful re-run finished (+220 s) |
+
+  The scrape and rule-evaluation intervals are 30 s and `group_wait` is 10 s, so about 1 minute is the expected worst case.
+- **Every dashboard query returns data** over the last hour of the demo: 14/14 queries ([v2/grafana/panels.txt](results/v2/grafana/panels.txt), `deploy/monitoring/check_panels.py`).
+- **k3d demo** ([v2/monitoring/k3d-demo.txt](results/v2/monitoring/k3d-demo.txt)):
+  - 154,189 exposures and 919,324 metric events replayed;
+  - the sink drained them (lag 0);
+  - the DAG run for 2026-11-22 took 35 s from `begin` to `finish` (`pipeline_runs`), and 53 s from trigger to the end of the Airflow run;
+  - the Hillstrom and Cookie Cats lifts, CIs, p-values and SRM p equal `make demo`'s ([v2/after/demo.txt](results/v2/after/demo.txt)).
+
+  The first attempt is in the file too: its DAG run hung because the script paused the DAG.
+
+### Screenshots (new)
+- `docs/screenshots/15-grafana-abplatform.png`: the dashboard after the demo. The replay burst at 09:41, broker lag of ~1 M draining, rows to Parquet, HTTP traffic, results age, the newest run.
+- `docs/screenshots/16-grafana-alert-firing.png`: `PipelineRunFailed` firing in Grafana's alert list.
+- `docs/screenshots/17-grafana-pipeline-failed.png`: the dashboard during the drill ("FAILED").
+
+### Tests (all pass)
+- `make rules-check`: `promtool check rules` (5 rules) and `promtool test rules` (firing and non-firing cases for all four alerts).
+- Go: `TestPipelineCollector` (Postgres) and `TestInitTopicsExportsZeroCounters`.
+- `make chart-check` with the monitoring flags on and off.
+
+### How to run
+```bash
+make k3d-up && make monitoring-up      # cluster + kube-prometheus-stack, chart flags on
+make k3d-demo                          # needs make datasets (Hillstrom, Cookie Cats)
+make alert-drill                       # -> docs/results/v2/alerts/
+kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost:3000/d/abplatform (admin / abp)
+python3 deploy/monitoring/check_panels.py    # with Prometheus port-forwarded to :19090
+make rules-check                       # promtool, no cluster needed
+```
+
+### Known issues / left
+- **Freshness SLO gap:** the 06:00 UTC deadline has no direct alert. A run that never starts (scheduler down, DAG paused) is caught only by `ResultsStale`, 26 h later. That needs Airflow scheduler metrics (OpenTelemetry → collector).
+- **Config propagation** p99 is still only measured offline (`make bench`, D50).
+- **`make k3d-demo` and catchup:** to run one day, it narrows the DAG window with a `helm upgrade`, which restarts Airflow. Catchup then also creates the scheduled runs between the last scheduled run and the window. Those outside the window end at once with no tasks.
+  - A run in flight during such a restart can be left `running` in `pipeline_runs`: its `finish` task dies with it. That happened once during the first attempt, and the row was set to failed by hand (noted in k3d-demo.txt).
+  - `pipeline_runs` rows stuck in `running` aren't alerted on (`abp_pipeline_runs{status="running"}` shows them on the dashboard).
+- **Alert labels:** during a results API rollout both pods report the pipeline gauges, so an alert can briefly carry two `pod` labels. The dashboard aggregates them away; the alerts don't.
+
+## Phase 17 (v2): public module path and the pricing integration kit (done)
+
+### What's done
+- **Module path (D10, D82):** every Go module is now `github.com/yluoc/experimentation_platform/<dir>`, and the SDK is at `…/sdk/go`. The rename covers module declarations, imports, `go.work`, `buf.gen.yaml` `go_package` (regenerated `proto/gen`), the Dockerfiles and the lint config. No runtime code changed.
+  - `sdk/go/outside_test.go` (`TestOutsideModuleImport`): writes a throwaway module outside the workspace with `replace` lines to `proto` and `sdk/go`, then runs it with `GOWORK=off`. It compiles a snapshot, calls `GetVariant` and `client.New`, and must print the same assignments as the same code in the module.
+  - `sdk/go/README.md`: the `go get` line, a usage example, and the tag scheme (`proto/vX.Y.Z`, `sdk/go/vX.Y.Z`). No tags are pushed yet.
+- **Admin API `metrics`:** `POST /experiments` and `PUT /experiments/{id}` accept `metrics`, the analysis metric list that imported experiments already had (migration 0005). It must include the primary metric and the guardrails, and is frozen once the experiment starts.
+- **Pricing metrics** (`analysis/metrics.py`):
+
+  | Metric | Kind | Direction |
+  |---|---|---|
+  | `booking_conversion` | bookings/quotes | higher is better |
+  | `fare_per_trip` | fare/trips | neutral |
+  | `revenue_per_rider` | mean | higher is better, heavy-tailed |
+  | `cancellation_rate` | cancellations/bookings | lower is better (the guardrail) |
+
+  `analysis/tests/test_pricing_metrics.py` runs the SQL engine on 600 seeded riders. It checks the Welch and delta-method results against scipy and `analysis.stats`, plus the directions and roles.
+- **[docs/INTEGRATION_PRICING.md](INTEGRATION_PRICING.md):** the contract for `surge_rule_v1`. It covers the unit (`rider_id`), the layer, the payload schema (`schema_version`, rule, base fare, per km, surge cap, uplift), when to call `GetVariant` (at fare quote, before pricing) and the metric events. It also gives the no-config fallback (today's rule, no exposure) and how to read the scorecard.
+- **[examples/pricing-sim](../examples/pricing-sim/)**: its own module, built with `GOWORK=off` as a consumer would.
+  - **Kafka mode:** the real `client`, `kafkasink` and `track`.
+  - **Lines mode:** a local snapshot that writes event lines for `replay -mode parquet`.
+  - **Demand model:** seeded, with closed-form true effects. Treatment fares are ×1.08, and booking probability is −2 pp independent of the fare. The true effects are +8% fare per trip, −2 pp conversion, +0.80% revenue per rider and 0 on cancellation. `model_test.go` checks them by Monte Carlo over 400k riders.
+- **`make pricing-demo`** (`deploy/pricing-demo.sh`):
+  1. Creates a fresh `abp_pricing` database, with `surge_rule_v1` and an A/A experiment `surge_rule_aa` in a second layer, through the admin API.
+  2. Runs the sim with 40,000 riders through the SDK and Kafka.
+  3. Waits for sink lag 0, then triggers the DAG for today.
+  4. Checks every CI against the true effect, and SRM.
+- **`make pricing-aa`** (`validation/pricing_aa.py`): N seeds of sim → `replay -mode parquet` → SQL engine. It reports the A/A false-positive rate and the A/B CI coverage, each with an exact CI. `validation/pricing_delta_check.py` is an independent numpy check of the same model.
+
+### Measured
+- **Bench after the rename** ([v2/module-path/benchcmp.txt](results/v2/module-path/benchcmp.txt), raw [bench.txt](results/v2/module-path/bench.txt)), against [phase1-bench.txt](results/phase1-bench.txt):
+  - one-core benchmarks within −3.1% to +3.1% (`GetVariant` at 100 experiments 54.06 → 55.75 ns);
+  - propagation p50 14.58 ms, p99 17.47 ms (was 13.99 / 15.77).
+
+  The parallel benchmarks were 20–44% faster in the new run. The code is identical, so that is machine state between the two days, not the rename.
+- **`make pricing-demo`** ([v2/pricing/demo.txt](results/v2/pricing/demo.txt)), 40,000 riders, SRM p = 0.347, all checks passed:
+
+  | Metric | True | Measured | 95% CI |
+  |---|---|---|---|
+  | `booking_conversion` | −2.00 pp | −2.15 pp | [−2.72, −1.57] pp |
+  | `fare_per_trip` | +8.00% | +8.43% | [+7.07%, +9.78%] |
+  | `revenue_per_rider` | +0.80% | +0.48% | [−2.18%, +3.14%] |
+  | `cancellation_rate` | 0 | −0.28 pp | [−0.90, +0.34] pp |
+
+  The A/A experiment's four CIs all contain 0 (SRM p = 0.726).
+- **Calibration, seeds 1–200** ([aa_fpr.txt](results/v2/pricing/aa_fpr.txt), per-run rows in [aa_runs.csv](results/v2/pricing/aa_runs.csv)), 10,000 riders per run, 339 s:
+
+  | Metric | A/A false-positive rate | A/B CI coverage |
+  |---|---|---|
+  | `revenue_per_rider` | 0.060 [0.031, 0.102] | 0.945 [0.904, 0.972] |
+  | `booking_conversion` | 0.070 [0.039, 0.115] | 0.910 [0.861, 0.946] |
+  | `fare_per_trip` | 0.060 [0.031, 0.102] | 0.950 [0.910, 0.976] |
+  | `cancellation_rate` | 0.055 [0.028, 0.096] | 0.945 [0.904, 0.972] |
+
+  SRM failures: 0.005 [0.000, 0.028]. Every false-positive-rate CI contains 0.05.
+- **Calibration, 400 fresh seeds 201–600** ([seeds-201-600/aa_fpr.txt](results/v2/pricing/seeds-201-600/aa_fpr.txt)), 676 s. It was run because seeds 1–200 put booking conversion's coverage CI below 0.95.
+
+  | Metric | A/A false-positive rate | A/B CI coverage |
+  |---|---|---|
+  | `revenue_per_rider` | 0.062 [0.041, 0.091] | 0.940 [0.912, 0.961] |
+  | `booking_conversion` | 0.058 [0.037, 0.085] | 0.948 [0.921, 0.967] |
+  | `fare_per_trip` | 0.035 [0.019, 0.058] | 0.960 [0.936, 0.977] |
+  | `cancellation_rate` | 0.048 [0.029, 0.073] | 0.953 [0.927, 0.971] |
+
+  SRM failures: 0.003 [0.000, 0.014]. Every false-positive-rate CI contains 0.05, and every coverage CI contains 0.95.
+- **Independent check of the delta method** ([delta-check.txt](results/v2/pricing/delta-check.txt)): numpy only, the same demand model, 3,000 replications of 5,000 riders per arm. Conversion: SD/SE 1.016, coverage 0.944 [0.936, 0.952]. Cancellation: SD/SE 0.980, coverage 0.956 [0.948, 0.963].
+- **Superseded:** the first 200-seed run had correlated seeds ([aa_fpr_correlated_seeds.txt](results/v2/pricing/aa_fpr_correlated_seeds.txt); see Known issues).
+
+### Tests (all pass)
+- `TestOutsideModuleImport` (sdk/go), `TestMetrics` (assignment/store, Postgres), `examples/pricing-sim` (`go test -race`, in `make test-go`; lint in `make lint-go`).
+- `analysis/tests/test_pricing_metrics.py` (6 tests); `test_sql_stages.py` with the new `write_topic` keywords.
+- `make proto-check`, `make lint` and `make test` (Go; Python 192 passed, 11 skipped; Vitest 51; Airflow 9).
+
+### How to run
+```bash
+make up && make pricing-demo                 # -> docs/results/v2/pricing/demo.txt, dashboard on :8091
+make pricing-aa                              # 200 seeds -> docs/results/v2/pricing/aa_fpr.txt (~6 min)
+uv run python -m validation.pricing_delta_check   # independent numpy check
+cd examples/pricing-sim && GOWORK=off go test ./...
+make bench                                   # compare: python3 deploy/benchcmp.py docs/results/phase1-bench.txt <new>
+```
+
+### Known issues / left
+- **No release tags yet.** `go get` from outside the repo resolves a pseudo-version of the default branch until `sdk/go/v0.1.0` and `proto/v0.1.0` are tagged. Tagging is an outward-facing step, left to the owner.
+- **The Kafka demo runs on today's date.** The SDK's Kafka records carry the wall clock, and the sink files events more than 48 h older than that into `late/`. A historical demo would need an event-time option in the SDK's producer.
+- **A calibration mistake, caught.** The first 200-seed run seeded rider `i` of run `s` with `rand.NewPCG(s, i)`. Consecutive seeds gave correlated streams, so the runs were not independent: the spread of the estimates was 5–14% below the reported SE, and cancellation looked conservative (FPR 1.5%). An independent numpy simulation of the same model showed the engine was right and the sim was wrong ([delta-check.txt](results/v2/pricing/delta-check.txt): SD/SE 1.016 and 0.980, CI coverage 0.944 and 0.956 over 3,000 replications). Riders are now seeded through SplitMix64 (`RiderRNG`), and the old output is kept, marked superseded.
+- **One calibration CI missed on seeds 1–200.** Booking conversion's coverage was 0.910 [0.861, 0.946]. The 400 fresh seeds (0.948) and the numpy check (0.944) both put it at 95%, so this is read as chance: eight CIs are reported per run, and one missing is not rare. `make pricing-aa` still reproduces the 200-seed file as the phase asked.
+- **The pricing calibration isn't in the nightly job.** It needs Go to build the sim and replay; the nightly job runs the Python A/A suite only.
+
+## Phase 18 (v2): docs refresh (done)
+
+### What's done
+- **README:** rewritten for v2.
+  - The summary, and the mermaid diagram with DuckDB SQL, Airflow and Prometheus/Grafana/Alertmanager.
+  - Results tables, every row linked to its raw file: platform (v2), the pricing kit's true vs measured effects and calibration, and the simulator's statistics validation. The v2 numbers include Spark vs SQL runtime, image size and findings before/after, demo time, SQL vs pandas parity, pricing, and alert timing.
+  - Quick start with `make pricing-demo`, the SDK's `go get` line, k3d with monitoring, and design highlights (metric direction, monitoring).
+  - Known limitations. Dropped the local module path, which v2 fixed. The image limitation now covers only what is left (the 1.85 GB Airflow image). The README at the start of phase 18 no longer listed metric direction or the 1.96 GB image, because phases 14–15 had already removed those. Added the new ones: no direct alert for the 06:00 SLO, the SQL engine's memory, no SDK tags yet, the synthetic demand model, and small calibration runs.
+- **`make docs-check`** (`deploy/docs_check.py`, in CI): every number in the README's results tables must appear in a file its row links to, at the precision shown. `k`/`M`/`%` scale the value, and a sum or ratio computed by hand fails. The tests (`validation/tests/test_docs_check.py`) cover rounding, suffixes, units such as "MB", a derived sum, a broken link, and a changed number. A README with 155.4 s edited to 154.9 s fails the check.
+- **DESIGN §9:** the v2 implementation (the six SQL stages, what Python adds, the metric catalogue, how it is checked), then the v1 PySpark engine as history, with why it was replaced and what was given up.
+- **DESIGN §13:** heading made version-neutral, with monitoring hooks and measured run times added, then Dagster kept as history.
+- **AI_USAGE:** the phase 17 entry, and a summary entry for v2 phases 12–18.
+- **RESUME_BULLETS:** three versions of one bullet (SDK first, SQL/correctness first, operations first), every number from the README tables.
+
+### Measured
+- `make docs-check`: `docs-check: README.md: 140 numbers in 26 rows`, `docs-check: ok`.
+
+  While writing the README it caught three numbers no file contains:
+  - "187/187", a sum over four files, now quoted per file;
+  - "7 cases", not stated in the file;
+  - "47 s", a difference of two timestamps.
+
+  The number of rows and numbers counted changes whenever the README does.
+
+### Tests (all pass)
+- `validation/tests/test_docs_check.py` (14 tests); `make lint test`.
+
+### How to run
+```bash
+make docs-check
+```
+
+### Known issues / left
+- `docs-check` checks only the README's results tables. Numbers in prose, in DESIGN and in RESUME_BULLETS are checked by hand against the same files.
+- A number that rounds to a value in the file passes even if it came from another line of the same file. The check proves the number exists in the linked output, not that it is the right line.
+- Prompt 9 (connecting the pricing kit to the user's other projects) was deferred by the owner and is not part of v2.
 
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.

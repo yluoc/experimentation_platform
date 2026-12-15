@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 // benchSnapshot builds n running experiments spread over layers of at most 10

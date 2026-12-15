@@ -148,3 +148,21 @@ func TestExposureDays(t *testing.T) {
 		t.Fatalf("shares: %+v", out[3])
 	}
 }
+
+func TestVerdict(t *testing.T) {
+	higher, lower, neutral := HigherIsBetter, LowerIsBetter, "neutral"
+	for _, c := range []struct {
+		sign string
+		dir  *string
+		want string
+	}{
+		{"positive", &higher, "good"}, {"negative", &higher, "bad"},
+		{"positive", &lower, "bad"}, {"negative", &lower, "good"},
+		{"positive", &neutral, "changed"}, {"negative", nil, "changed"},
+		{"neutral", &higher, "inconclusive"}, {"neutral", nil, "inconclusive"},
+	} {
+		if got := verdict(c.sign, c.dir); got != c.want {
+			t.Errorf("verdict(%s, %v) = %s, want %s", c.sign, c.dir, got, c.want)
+		}
+	}
+}

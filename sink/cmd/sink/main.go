@@ -26,7 +26,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"abplatform/sink/consumer"
+	"github.com/yluoc/experimentation_platform/sink/consumer"
 )
 
 func main() {

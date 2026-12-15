@@ -3,7 +3,7 @@ package eval
 import (
 	"fmt"
 
-	abv1 "abplatform/proto/gen/go/abplatform/v1"
+	abv1 "github.com/yluoc/experimentation_platform/proto/gen/go/abplatform/v1"
 )
 
 func rng(start, end int32) *abv1.BucketRange { return &abv1.BucketRange{Start: start, End: end} }

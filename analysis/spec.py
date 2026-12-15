@@ -131,6 +131,11 @@ def validate(s: ExperimentSpec) -> None:
     for m in (s.primary_metric, *s.guardrails):
         if m not in s.metrics:
             raise SpecError(f"{s.key}: {m!r} is not among the experiment's metrics")
+    for m in s.guardrails:
+        if METRICS[m].direction == "neutral":
+            raise SpecError(
+                f"{s.key}: {m!r} has no good direction (neutral), so it cannot be a guardrail"
+            )
     if s.primary_metric in s.guardrails:
         raise SpecError(f"{s.key}: the primary metric cannot also be a guardrail")
     if s.stopped_at is not None and s.stopped_at <= s.started_at:

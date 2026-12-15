@@ -17,7 +17,7 @@ import (
 	"os"
 	"time"
 
-	"abplatform/sink/datacheck"
+	"github.com/yluoc/experimentation_platform/sink/datacheck"
 )
 
 type groundTruth struct {

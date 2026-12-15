@@ -103,6 +103,17 @@ type Row struct {
 	TrustStatus      *string   `json:"trust_status"`
 	UntrustedReasons []string  `json:"untrusted_reasons"`
 	ComputedAt       time.Time `json:"computed_at"`
+	// Phase 15 (migration 0007). MetricDirection is the metric's good direction
+	// from metric_catalog (higher_is_better, lower_is_better, neutral; null if
+	// the catalogue has no row). Verdict is DecisionEffect().Verdict. The
+	// provenance fields say which code and run wrote the row (null before 0007).
+	MetricDirection  *string `json:"metric_direction"`
+	Verdict          string  `json:"verdict"`
+	Engine           *string `json:"engine"`
+	EngineVersion    *string `json:"engine_version"`
+	SQLVersion       *string `json:"sql_version"`
+	RunDate          *Date   `json:"run_date"`
+	InputFingerprint *string `json:"input_fingerprint"`
 }
 
 // Effect is the comparison the decision uses: CUPED-adjusted when the
@@ -114,8 +125,12 @@ type Effect struct {
 	RelCIHigh Num    `json:"rel_ci_high"`
 	PValue    Num    `json:"p_value"`
 	// Direction: "positive" / "negative" if the (1-alpha) CI excludes 0,
-	// otherwise "neutral".
+	// otherwise "neutral". The sign only; Verdict adds the metric's direction.
 	Direction string `json:"direction"`
+	// Verdict: "good" or "bad" when the CI excludes 0 and the metric has a
+	// good direction, "changed" when it excludes 0 for a neutral metric (or one
+	// with no catalogue row), "inconclusive" when the CI includes 0.
+	Verdict string `json:"verdict"`
 }
 
 // DecisionEffect returns the effect the decision is based on.
@@ -125,7 +140,82 @@ func (r Row) DecisionEffect() Effect {
 		e = Effect{Basis: "cuped", RelEffect: r.CupedRelEffect, RelCILow: r.CupedRelCILow, RelCIHigh: r.CupedRelCIHigh, PValue: r.CupedPValue}
 	}
 	e.Direction = direction(e.RelCILow, e.RelCIHigh)
+	e.Verdict = verdict(e.Direction, r.MetricDirection)
 	return e
+}
+
+// Metric directions (metric_catalog.direction, analysis/metrics.py).
+const (
+	HigherIsBetter = "higher_is_better"
+	LowerIsBetter  = "lower_is_better"
+)
+
+func verdict(sign string, metricDirection *string) string {
+	if sign == "neutral" {
+		return "inconclusive"
+	}
+	dir := ""
+	if metricDirection != nil {
+		dir = *metricDirection
+	}
+	switch {
+	case dir == HigherIsBetter && sign == "positive", dir == LowerIsBetter && sign == "negative":
+		return "good"
+	case dir == HigherIsBetter, dir == LowerIsBetter:
+		return "bad"
+	default:
+		return "changed"
+	}
+}
+
+// PipelineRun is a pipeline_runs row (migration 0006).
+type PipelineRun struct {
+	RunDate          Date       `json:"run_date"`
+	Status           string     `json:"status"` // running, success, failed
+	Trigger          string     `json:"trigger"`
+	RunID            string     `json:"run_id"`
+	Engine           string     `json:"engine"`
+	InputFingerprint string     `json:"input_fingerprint"`
+	StartedAt        time.Time  `json:"started_at"`
+	FinishedAt       *time.Time `json:"finished_at"`
+	Error            string     `json:"error,omitempty"`
+}
+
+// Provenance is the "how this was computed" block of a results response.
+type Provenance struct {
+	// The results' as-of window: the first and the requested as-of date.
+	WindowStart *Date `json:"window_start"`
+	WindowEnd   *Date `json:"window_end"`
+	// From the rows (all rows of one as-of date are written by one load).
+	RunDate          *Date   `json:"run_date"`
+	Engine           *string `json:"engine"`
+	EngineVersion    *string `json:"engine_version"`
+	SQLVersion       *string `json:"sql_version"`
+	InputFingerprint *string `json:"input_fingerprint"`
+	// ProducedBy is the pipeline run that wrote the rows (null when they were
+	// loaded by the analysis CLI); LastRun the newest pipeline run of any date.
+	ProducedBy *PipelineRun `json:"produced_by"`
+	LastRun    *PipelineRun `json:"last_run"`
+	SQLFiles   string       `json:"sql_files"` // where the SQL stages live
+}
+
+// provenanceOf fills the row-derived fields: from the newest-written row.
+func provenanceOf(rows []Row, dates []Date) Provenance {
+	p := Provenance{}
+	if len(dates) > 0 {
+		p.WindowStart = &dates[0]
+	}
+	var last *Row
+	for i := range rows {
+		if last == nil || rows[i].ComputedAt.After(last.ComputedAt) {
+			last = &rows[i]
+		}
+	}
+	if last != nil {
+		p.RunDate, p.Engine, p.EngineVersion = last.RunDate, last.Engine, last.EngineVersion
+		p.SQLVersion, p.InputFingerprint = last.SQLVersion, last.InputFingerprint
+	}
+	return p
 }
 
 func direction(lo, hi Num) string {

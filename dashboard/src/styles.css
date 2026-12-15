@@ -25,6 +25,19 @@ tr.row-bad td { background: #fdecea; }
 .sig-positive { color: #1e7d3a; font-weight: 600; }
 .sig-negative { color: #b3261e; font-weight: 600; }
 .sig-neutral { color: #55606b; }
+/* Phase 15: lift colour by the metric's direction (Scorecard.verdict). */
+.verdict-good { color: #1e7d3a; font-weight: 600; }
+.verdict-bad { color: #b3261e; font-weight: 600; }
+.verdict-changed { color: #1f5fa8; font-weight: 600; }
+.verdict-inconclusive { color: #55606b; }
+.ci-bar line.zero { stroke: #aab3bc; stroke-width: 1; }
+.ci-bar line.interval { stroke: currentColor; stroke-width: 3; }
+.ci-bar circle.point { fill: currentColor; }
+details.advanced, details.provenance { margin: 16px 0; border: 1px solid #d9dee3; border-radius: 6px; padding: 8px 12px; }
+details.advanced summary, details.provenance summary { cursor: pointer; font-weight: 600; }
+details.provenance dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0 0; }
+details.provenance dt { color: #55606b; }
+details.provenance dd { margin: 0; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e3e6ea; font-size: 12px; }
 .badge-red { background: #b3261e; color: #fff; }
 .badge-green { background: #d7f0dd; color: #1e7d3a; }

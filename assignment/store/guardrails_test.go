@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"abplatform/assignment/ramp"
+	"github.com/yluoc/experimentation_platform/assignment/ramp"
 )
 
 func TestRealtimeGuardrailsDefaultsAndOverrides(t *testing.T) {

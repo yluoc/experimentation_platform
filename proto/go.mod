@@ -1,4 +1,4 @@
-module abplatform/proto
+module github.com/yluoc/experimentation_platform/proto
 
 go 1.26.0
 

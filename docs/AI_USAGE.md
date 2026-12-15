@@ -207,3 +207,74 @@ The phase prompt asked for golden files in place of the Spark parity tests; the 
 | Images and scan | Sizes and Trivy output are in `results/v2/after/`. The one accepted finding (CVE-2025-47273, setuptools in pip's vendor list) was checked by listing pip's `_vendor` directory in the image: `setuptools/package_index.py` is not there. |
 | Helm | `make chart-check`, then `make k3d-up` on the upgraded phase 7 cluster and a DAG run triggered inside the scheduler pod ([v2/k3d.txt](results/v2/k3d.txt)). |
 | Mistakes caught by testing | k3d found three problems the compose runs had not. The first DAG run failed with a permission error: `/data/runs/pipeline` on the old volume belonged to the Dagster uid, so the results root moved to `/data/pipeline`. Switching the Airflow image to the slim base dropped `asyncpg`, and every Airflow pod crash-looped at start; the compose container was older, and the Airflow tests use SQLite, so neither had noticed. `test_postgres_metadata_drivers` now covers it. Last, re-importing a rebuilt `:dev` image never restarted the pods, so `k3d-up.sh` now puts each image's ID in the pod template. A first draft of before-after numbers for the full Airflow base had no raw file; it was re-measured into `after/airflow-base.txt` before being quoted. |
+
+## v2 phase 15: metric direction, provenance, v2 scorecard
+
+Written by Claude Code: the `direction` field and catalogue upsert, migration 0007, the API fields and provenance block, the scorecard, Advanced and provenance components, their tests, the Playwright number check, and D80.
+
+| Artifact | How it was verified |
+|---|---|
+| Direction and verdict | One rule in Go (`verdict`) and TypeScript (`verdict`), each with a full table test. `TestDirectionAndProvenance` runs it on Postgres with a higher-is-better, a lower-is-better and an uncatalogued metric. |
+| Provenance | `test_e2e.py` loads real rows and reads the columns and `metric_catalog` back from Postgres. The demo database was checked with `psql`: every row has the run's fingerprint, and it matches the `pipeline_runs` row. |
+| Numbers on the page | `e2e/data.spec.ts` reads the `results` table with `psql`, not through the API it checks, and compares every number shown for the three datasets. |
+| Mistakes caught by testing | The first API version computed the verdict before the numbers were scanned, so every verdict was "inconclusive"; the Postgres test caught it. Rows without provenance fell through to "the newest run" as their producing run; the test for pre-0007 rows caught that too. Playwright could not import `format.ts` (JSON import), so the formatters moved to `numfmt.ts`, shared by the page and the test. |
+
+## v2 phase 16: observability on k3d
+
+Written by Claude Code: the monitoring values and install script, the chart's PodMonitors, PrometheusRule and dashboard, the alert rules and their promtool tests, the results API pipeline gauges, the sink counter initialisation, the k3d demo and alert-drill scripts, the panel check, the runbooks, DESIGN §18 and D81.
+
+| Artifact | How it was verified |
+|---|---|
+| Alert rules | `promtool test rules` with firing and non-firing cases for each alert (`make rules-check`, in CI). In the cluster, `PipelineRunFailed` was fired on purpose and resolved, with the Alertmanager payloads saved (`docs/results/v2/alerts/`). |
+| Pipeline gauges | `TestPipelineCollector` on Postgres, with expected epoch values. During the drill the gauge showed 0 ten seconds after the run was marked failed. |
+| Dashboard | `check_panels.py` runs every query against the cluster's Prometheus: 14/14 return data. The screenshots were checked by eye. |
+| Mistakes caught by running it | The dead-letter panel had no data, because the sink creates its counters lazily. That also hid the first dead letter from `increase()`; fixed and tested. Alertmanager first failed to load its config, because overriding the route dropped the `null` receiver the chart's sub-route uses. The demo script paused the DAG right after triggering it, and Airflow 3.4 then schedules no tasks; the run hung until this was found from its task states. The script was edited while it was running, which broke that run; it was re-run. Hand-computed epochs in the first collector test were wrong. The first ResultsStale test sampled too sparsely for the lookback window. |
+
+
+## v2 phase 17: public module path and the pricing integration kit
+
+Written by Claude Code:
+- the module rename script (run once, not kept) and its result in every `go.mod`, import, `go.work` and `buf.gen.yaml`;
+- `TestOutsideModuleImport` and `sdk/go/README.md`;
+- the admin API's `metrics` field and its test;
+- the pricing metrics and their SQL tests;
+- `docs/INTEGRATION_PRICING.md`, `examples/pricing-sim`, `deploy/pricing-demo.sh` and `pricing_report.py`;
+- `validation/pricing_aa.py`, `validation/pricing_delta_check.py`, `deploy/benchcmp.py` and D82.
+
+The true effects come from the demand model's closed form, not from the code that measures them.
+
+| Artifact | How it was verified |
+|---|---|
+| Module rename | `make proto-check`, `make lint`, `make test`, and `make bench` compared with the phase 1 run (`benchcmp.txt`). `TestOutsideModuleImport` builds a throwaway module with `GOWORK=off`, as a consumer would, and compares its assignments with the in-module ones. |
+| `metrics` in the admin API | `TestMetrics` on Postgres: a default guardrail outside the list, a duplicate, a bad name and an empty list are refused. An omitted list is kept on update, and a change after start is refused as unsafe. |
+| Pricing metrics | `test_pricing_metrics.py` runs the SQL engine on seeded riders and compares with `scipy.stats.ttest_ind` (Welch) and `analysis.stats.ratio` (delta method), plus the catalogue's directions and roles. |
+| True effects | `model_test.go` checks the closed-form effects by Monte Carlo over 400k riders. `make pricing-demo` checks every CI against them. |
+| Calibration | 200 seeds (A/A false-positive rate, A/B coverage), then 400 fresh seeds, then an independent numpy simulation of the delta method on the same model (`delta-check.txt`). |
+| Mistakes caught by running it | **The first calibration was wrong, and the sim was at fault, not the engine.** Each rider was seeded with `rand.NewPCG(seed, i)`. Consecutive seeds then give correlated streams, so the 200 runs were not independent. Their spread was 5–14% below the reported SEs, and cancellation looked conservative (A/A false-positive rate 1.5%). It was found by comparing the spread of the 200 estimates with their SEs, and confirmed by the numpy check. Riders are now seeded through SplitMix64, and the old output is kept, marked superseded. With the fix, one CI still missed (booking conversion coverage 0.910 on seeds 1–200). It was not tuned away: 400 fresh seeds and the numpy check both put it at 95%. Other mistakes: the first pricing SQL test returned no rows, because the fixture's experiment id and unit type didn't match the registry; `write_topic` now takes both. Its exposures also fell after the experiment's stop time. `staticcheck` rejected `runtime.GOROOT` in the outside-module test, so it uses `exec.LookPath("go")`. Regenerated `proto/gen` files must be staged for `proto-check`, which diffs against the index. |
+
+## v2 phase 18, and v2 (phases 12–18) as a whole
+
+**Phase 18.** Written by Claude Code:
+- the README rewrite, DESIGN §9 and §13, the resume bullets, and the PROGRESS entries;
+- `deploy/docs_check.py`, its tests and the CI step.
+
+| Artifact | How it was verified |
+|---|---|
+| README numbers | `make docs-check`: all 140 numbers in the results tables are found in their linked raw files. A deliberately changed number (155.4 → 154.9) fails it. |
+| The checker itself | `test_docs_check.py`: rounding at the shown precision, `k`/`M`/`%`, units such as "MB" not read as a suffix, a hand-computed sum, a broken link, and a changed number. |
+| History sections and prose | Checked by hand against DECISIONS and the results files. Three motivations in the first draft of DESIGN's history were not in the record, and were replaced with what D28, D70 and D72 say: PySpark "chosen to scale past one machine", Airflow "what most data teams run", and Spark code "would not have ported". |
+| Mistakes caught | `docs-check` found three README numbers that no file contains: "187/187" (a sum over four files), "7 cases" and "47 s" (a difference of two timestamps). The first version of the checker read the "M" of "MB" as a million. Draft claims that went beyond the code were corrected: admin updates are `PUT`, not `PATCH`, and the first README wording said a neutral metric is "never called a win", which is more than the code checks (it is shown without a good/bad colour). |
+
+**v2 overall.** The human set the scope: the v2 prompts, the answers to PLAN_V2's open questions, and deferring prompt 9. They also asked for each phase to be committed. Claude Code wrote the code, tests and docs of phases 12–18. What made the work trustworthy was the same in every phase. Each claim was tied to a command and its raw output, and each component was checked against something independent:
+- the SQL engine against frozen Spark output and a pandas analysis of the raw data;
+- Airflow against the CLI, byte for byte;
+- the alerts against a real fired alert;
+- the pricing kit against closed-form true effects and an independent numpy simulation.
+
+The mistakes that mattered were caught by running things, not by reading code:
+- a paused DAG that scheduled no tasks;
+- lazily created counters that hid the first dead letter;
+- correlated simulation seeds that made a calibration look over-covered;
+- README numbers that no file contained.
+
+Each is recorded in its phase above.

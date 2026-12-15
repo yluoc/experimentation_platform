@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"abplatform/guardrails/actions"
+	"github.com/yluoc/experimentation_platform/guardrails/actions"
 )
 
 // AdminStopper calls the assignment service's admin API. It can only stop.

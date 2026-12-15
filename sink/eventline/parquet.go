@@ -4,7 +4,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
-	"abplatform/sink/batch"
+	"github.com/yluoc/experimentation_platform/sink/batch"
 )
 
 // Record encodes the event as the Kafka record the SDKs would produce.

@@ -220,18 +220,36 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 
 **Multiple metrics.** Raw p-values are always shown. Benjamini–Hochberg is available across *secondary* metrics only. The primary metric is pre-registered (`experiments.primary_metric`). Guardrails are never adjusted.
 
-**Guardrails.** Each guardrail metric has a harmful direction (e.g. `latency_ms` up is bad) and a tolerance `δ` (relative, e.g. 2%). Using the 95% CI of the relative lift, oriented so that harm is negative:
+**Guardrails.** Each guardrail metric has a harmful direction, derived since phase 15 from the metric's `direction` in `analysis/metrics.py` (e.g. `latency_ms` is `lower_is_better`, so up is bad; a `neutral` metric cannot be a guardrail) and a tolerance `δ` (relative, e.g. 2%). Using the 95% CI of the relative lift, oriented so that harm is negative:
 
 - `FAIL`: the CI lies entirely on the harmful side of 0 (a significant regression).
 - `PASS`: the CI's harmful bound is within `δ` (non-inferiority shown).
 - `INCONCLUSIVE`: anything else (not enough data to rule out a δ regression).
 
-**Implementation (phase 3).** Two layers, as the brief requires:
+**Implementation (v2: DuckDB SQL + numpy).** The split is "rows and closed-form arithmetic in SQL; distribution functions and iterative methods in Python" (D74, phase 12). [`analysis/sqlengine.py`](../analysis/sqlengine.py) runs six plain `.sql` files in order, in one DuckDB session per run date:
 
-- `analysis/sql/` (DuckDB, run by `analysis/sqlengine.py`; PySpark until phase 14, D70) reads `data/{exposures,metrics}/date=*/hour=*/*.parquet`; it never reads `late/` or `*.tmp`. It dedupes each topic by `event_id`, keeping the copy with the earliest `(ingest_ts, partition, offset)`, and builds the exposure table: `t0`, the first variant, and `t_conflict`. It then sums each raw metric per unit and UTC day from `t0`, and accumulates the sums over days. The output is one row per (experiment, variant, metric, as-of day) with `n` and the sums. Every snapshot uses only events before its own end, so the run for day D reproduces what the run for any earlier day would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
-- `analysis/stats/` is pure numpy/scipy, one module per formula, and each has a reference test. `analysis/results.py` turns the sufficient statistics into results rows.
-- A run for date D writes `results/date=D/suffstats.parquet` and `results/date=D/results.parquet` for every as-of day from the start to D, plus `summary.json`. It also upserts the results into the Postgres `results` table, keyed on (experiment, variant, metric, as_of_date) (migration `0002_results.sql`).
-- Experiment definitions come from a registry document, `experiments.json` (`analysis/spec.py`): ids, variants and weights, start and stop times, primary metric, guardrails and `pre_days`. The simulator writes it, and phase 5 will build it from Postgres.
+| Stage | What it computes |
+|---|---|
+| `00_inputs.sql` | parameter tables: the registry (experiments, variants, weights, windows, `pre_days`) and the metric catalogue from `analysis/metrics.py` |
+| `01_events.sql` | reads `data/{exposures,metrics}/date=*/hour=*/*.parquet` (never `late/` or `*.tmp`), prunes `date=` partitions to the run's range, dedupes by `event_id` keeping the earliest `(ingest_ts, partition, offset)` |
+| `02_exposure_table.sql` | per (experiment, unit): first exposure `t0`, its variant, the first conflicting exposure `t_conflict` |
+| `03_unit_metrics.sql` | per unit and as-of day: cumulative raw metrics from `t0`, and the pre-period covariates |
+| `04_suffstats.sql` | per (experiment, variant, metric, as-of day): `n, ΣY, ΣY², ΣX, ΣX², ΣXY` |
+| `05_scorecard.sql` | means, Welch effect, SE and df for mean metrics; delta-method ratio, SE and relative lift for ratio metrics; test statistics; SRM χ² |
+
+Python ([`analysis/results.py`](../analysis/results.py) over [`analysis/stats/`](../analysis/stats/)) then adds only what SQL can't: t/normal quantiles and CDFs, the χ² survival function, CUPED's θ and adjusted variance, the mSPRT mixture and its running minimum across looks, and Benjamini–Hochberg. Those use the SQL sums, never rows.
+
+- **Outputs.** A run for date D writes `results/date=D/suffstats.parquet`, `results.parquet` and `summary.json` for every as-of day from the start to D, and upserts Postgres `results`, keyed on (experiment, variant, metric, as_of_date). Every snapshot uses only events before its own end, so the run for D reproduces what any earlier run would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
+- **Metric catalogue.** `analysis/metrics.py` defines each metric's kind (mean or ratio), its raw events, its `direction` (phase 15) and whether it is heavy-tailed. The pricing metrics (phase 17) are examples of each kind. `booking_conversion` (bookings/quotes) and `cancellation_rate` (cancellations/bookings) are ratio metrics, `fare_per_trip` is a neutral ratio, and `revenue_per_rider` is a heavy-tailed mean.
+- **Registry.** Experiment definitions come from `experiments.json` (the simulator writes one) or from Postgres (`ABP_REGISTRY=postgres`, built from `experiments` and `variants`; D38). Imported experiments and those created through the admin API carry their `metrics` list.
+- **How it's checked.** `analysis/stats` is the oracle: every formula has a scipy/statsmodels or closed-form test, and the SQL output is compared against it (`analysis/tests/test_sql_stages.py`, `test_pricing_metrics.py`). Golden files frozen from the v1 Spark engine pin the full output: 7 cases, largest relative difference 1.71e-12 ([parity-golden.txt](results/v2/parity-golden.txt)). On the real datasets, the SQL engine matches an independent pandas/scipy analysis of the raw CSVs on every field ([v2/datasets/](results/v2/datasets/)).
+
+**History (v1, phases 3–11).** The first engine was PySpark 3.5: Spark DataFrames for dedupe, the exposure table and the sufficient statistics, with the same numpy library on top, because the original brief named PySpark 3.5 (D28). Phase 12 replaced it with the SQL stages above, and phase 14 removed Spark, the JRE and Dagster, after both engines had been run side by side (D70, D74, D79). The reasons, measured:
+- **Runtime.** Full Criteo (14.68M events) took 155.4 s on Spark and 6.7 s on DuckDB, on one machine ([analysis-bench.txt](results/v2/analysis-bench.txt)).
+- **Image size and findings.** The `pipeline` image went from 2.1 GB to 997 MB. Its fixable HIGH/CRITICAL library findings went from 83 to 0, all of them in jars bundled in the PySpark wheel ([before-after.md](results/v2/before-after.md)).
+- **Readability.** Each stage is a SQL file a reviewer can read on its own.
+
+What was given up is horizontal scale. DuckDB runs on one node, and full Criteo peaks at 7.69 GiB without a memory limit (2.25 GiB and 19.1 s with a 2 GB limit, [analysis-bench-memlimit.txt](results/v2/analysis-bench-memlimit.txt)). The stages are plain enough SQL to port to Spark SQL or a warehouse, but that port is untested (D70). The formulas above did not change between v1 and v2.
 
 ## 10. Failure modes
 
@@ -274,7 +292,7 @@ The simulator ([`simulator/`](../simulator/)) produces traffic with **known grou
 - **Faults** (all seeded): `--drop-treatment-exposures` (drop non-control exposures), `--duplicate-rate` (same `event_id` delivered twice, up to 60 s apart), `--late-rate` (ingest delay `U(0, 2 × lateness)`, so about half of them land in `late/`), `--cross-variant-units` (an extra exposure in another variant, later in the window).
 - **Output:** events go to `sink/cmd/emit` as tab-separated lines. It encodes the real Protobuf events and either produces them to Kafka with record timestamp = simulated arrival time, or writes Parquet directly through the sink's own `batch` package (D22). Both write identical schema and placement; `sink/cmd/pqcheck` verifies either tree against `ground_truth.json`.
 
-## 13. Orchestration (phase 5; Airflow since phase 13)
+## 13. Orchestration
 
 Two Apache Airflow 3 DAGs ([`airflow/dags/`](../airflow/dags/)) run the analysis. They are thin wrappers: every step is a plain function in [`pipeline/`](../pipeline/), with no Airflow imports, tested without Airflow (D72, D78). v1 ran the same steps as Dagster assets; the decisions that carried over keep their numbers (D34–D39).
 
@@ -316,6 +334,17 @@ abplatform_late_data (every 30 min): stale dates from pipeline_runs ─► trigg
 - **Registry.** `ABP_REGISTRY` is either an `experiments.json` or `postgres`, built from `experiments` and `variants` (D38).
 - **Running it.** Airflow runs from its own image built on the official slim `apache/airflow` image (D75, D79), with the LocalExecutor and its metadata in its own Postgres database. Compose runs `airflow standalone` on :8080; Helm runs the scheduler, API server and DAG processor (§15).
 
+- **Monitoring.** The results API exports the newest run's status and time from `pipeline_runs` as Prometheus gauges. `PipelineRunFailed` and `ResultsStale` alert on them (§18). Airflow itself isn't scraped.
+- **Measured.** In `make demo`, registering the experiments plus one DAG run takes 28 s, against 95 s for the v1 Dagster job ([before-after.md](results/v2/before-after.md)). On k3d, a run for one day took 35 s from `begin` to `finish` ([k3d-demo.txt](results/v2/monitoring/k3d-demo.txt)).
+
+**History (v1, phases 5–12).** The same steps ran as Dagster software-defined assets, with daily partitions, a late-data sensor and asset checks. Phase 13 moved them to Airflow 3, because the job descriptions this portfolio targets name Airflow (D72). Every step became a plain function in `pipeline/`, and the DAGs became thin wrappers (D72). Phase 14 removed Dagster after `pipeline compare` showed that the Airflow DAG and the CLI produce equal bytes on the same inputs (D78, D79). The behaviour carried over unchanged:
+- one full recompute per date (D27);
+- fingerprint-based late-data re-runs (D34);
+- the blocking and warning checks (D36);
+- atomic swaps (D39).
+
+The decision numbers D34–D39 still describe it.
+
 ## 14. Results API and dashboard (phase 6)
 
 ```
@@ -330,7 +359,7 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
 |---|---|
 | `GET /api/experiments` | every experiment: status, owner, layer, dates, days running, trust, freshness, banner flag, primary-metric headline per treatment variant |
 | `GET /api/experiments/{id}` | one list entry |
-| `GET /api/experiments/{id}/results?as_of=` | the scorecard rows of one as-of date (default newest), the list of dates, trust of that date |
+| `GET /api/experiments/{id}/results?as_of=` | the scorecard rows of one as-of date (default newest), the list of dates, trust of that date; since phase 15 each row also has `metric_direction`, `verdict` and its provenance (`engine`, `engine_version`, `sql_version`, `run_date`, `input_fingerprint`), and the response a `provenance` block (window, the producing and the newest `pipeline_runs` row, a link to `analysis/sql/`) |
 | `GET /api/experiments/{id}/timeseries?metric=` | per day and treatment variant: n, raw and CUPED relative effect with CI, p-value, always-valid p, SRM flag (default metric: the primary) |
 | `GET /api/experiments/{id}/health` | trust, freshness, newest `computed_at`, expected split (variants table), exposed units per variant per day with daily new units and shares, SRM p per day |
 
@@ -341,7 +370,7 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
 - **Dashboard** ([`dashboard/`](../dashboard/), React + TS + Vite + Recharts), three hash routes:
   - **List:** status, owner, start, days running, primary-metric lift with CI (coloured if significant, struck through if untrusted), trust badge (OK / SRM / stale / checks pending / no results).
   - **Detail:** header (owner, layer, dates, primary metric, guardrails, hypothesis), red banner (D42), and three tabs:
-    - *Scorecard:* as-of selector; tables for primary, secondary (with BH p) and guardrail (with verdict) metrics: control mean, treatment mean, relative lift, CI, p, always-valid p; a CUPED toggle that adds the variance reduction (D43); a forest plot of the CIs with guardrails in their own panel.
+    - *Scorecard* (v2, phase 15, D80): as-of selector; tables for primary, secondary and guardrail (with verdict) metrics: control mean, treatment mean, relative lift, CI with a CI bar, p, all from the raw estimate; the lift is coloured by the metric's direction (good / bad / changed / inconclusive). A collapsed **Advanced** section holds the CUPED estimate and variance reduction, the always-valid p and the BH-adjusted p (and says "CUPED not applicable" without pre-period data, D62); a forest plot of the CIs; a collapsed **How this was computed** panel. (v1 had a CUPED toggle on the main table, D43.)
     - *Time series:* cumulative lift with its CI band per day, and naive vs always-valid p-values on a log scale against α, with a sentence on what daily peeking would have concluded.
     - *Health:* new units per variant per day, observed vs expected split at the newest date, and new units / day share / SRM p per day.
   - **Admin:** experiments from the admin API with start / stop / ramp; create-experiment form (layer, owner, metrics, guardrails, variants with weights, allocation, targeting JSON); create layer. Errors show the service's status and message (409 for unsafe ramps).
@@ -361,7 +390,7 @@ make demo (docker compose)                 make k3d-up (Helm chart deploy/helm/a
 - **Images** (`deploy/docker/`): the Go services on distroless/static as uid 65532, with the results API carrying the built dashboard; a Python `pipeline` tools image for the simulator, the dataset steps, the analysis CLI and migrations, and the `airflow` image for the DAGs (D46, D75, D79).
 - **Data path:** SDKs or a replay (`make demo`: the real datasets, `deploy/demo-pipeline.sh`) → Kafka → sink → Parquet volume → Airflow DAG (SQL + stats) → Postgres → results API → dashboard (D45, D47). The Kubernetes chart runs the same services but loads no demo data (D68).
 - **Start-up order** without hooks: init containers wait for the newest migration or for the topics (D48).
-- **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50).
+- **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50). Since phase 16 the chart can also ship PodMonitors, a PrometheusRule and a Grafana dashboard for kube-prometheus-stack (§18).
 - **CI** (`.github/workflows/`): `ci.yml` on every push/PR, `images.yml` on main (build, Trivy, push, k3d smoke test), `nightly.yml` (A/A calibration gate) (D49, D51).
 
 
@@ -475,3 +504,29 @@ analysis (SQL + stats) → results; python -m datasets check (vs reference) / co
 - **Intent to treat** on Criteo: `treatment` is eligibility for ads; `exposure` (an ad was shown) stays a unit attribute and is not analysed.
 - **Checks** (`docs/DATASET_RESULTS.md`): pipeline = reference on every dataset and metric (`make datasets-check`). Kafka mode = direct mode (`make datasets-kafka`). Placebo A/A false-positive rates, semi-synthetic lift recovery and delta vs bootstrap (`make datasets-realchecks`, D65). Replay and sink throughput (`make datasets-replay-bench`).
 - **CI** uses ~1,000-row fixtures in `datasets/fixtures/`: Hillstrom a real sample, the others synthetic (D64).
+
+
+## 18. Monitoring and SLOs (phase 16)
+
+```
+namespace monitoring (make monitoring-up)          namespace abplatform (chart, metrics.* flags)
+  kube-prometheus-stack 96.2.1                        PodMonitors: assignment :8090, resultsapi :8091,
+    Prometheus  ◄──────── scrapes ──────────────────               sink :9102, redpanda :9644/public_metrics
+    Alertmanager ──► alert-receiver (pipeline/webhook.py)  PrometheusRule abp-alerts (files/alerts.yaml)
+    Grafana ◄──── sidecar loads ─────────────────────  ConfigMap abp-grafana-dashboard (files/grafana-dashboard.json)
+```
+
+- **Separate install.** kube-prometheus-stack is pinned and configured in `deploy/monitoring/`, not as a dependency of the app chart. The app chart only ships monitoring objects, behind `metrics.serviceMonitor.enabled`, `metrics.prometheusRule.enabled` and `metrics.grafanaDashboard.enabled`, all off by default. With them off, the pod scrape annotations from phase 7 are unchanged (D81).
+- **PodMonitors, not ServiceMonitors:** the sink has no Service. Using PodMonitors for every component keeps one pattern, and scrapes each pod directly rather than through a load-balanced Service.
+- **Not scraped:** Airflow 3.4 has no Prometheus endpoint (StatsD/OpenTelemetry only), and the guardrails job isn't in the chart. Pipeline health comes from `pipeline_runs` instead: the results API exports `abp_results_latest_run_timestamp_seconds{experiment,status}`, `abp_pipeline_last_run_success`, `abp_pipeline_last_run_timestamp_seconds` and `abp_pipeline_runs{status}`, computed with one query per scrape.
+- **Alerts:** four alerts, each with a runbook ([`docs/runbooks/`](runbooks/README.md)), unit-tested with `promtool test rules` (`make rules-check`, in CI).
+
+### SLOs
+
+| SLO | Target | How it is measured | Alert |
+|---|---|---|---|
+| Results freshness | Results for day D are available by **06:00 UTC on D+1** (the daily run fires at 02:00 UTC) | `pipeline_runs.finished_at` of the successful run for `run_date` D, minus D+1 00:00 UTC. In Prometheus: `abp_results_latest_run_timestamp_seconds` per running experiment, and `abp_pipeline_last_run_success` | `PipelineRunFailed` (the run failed, so day D will miss 06:00); `ResultsStale` (> 26 h since the last successful run that wrote a running experiment's results) |
+| Config propagation | **p99 < 100 ms** from an admin change (POST `/ramp`) to the SDK installing the new snapshot | `make bench`: `TestPropagationLatency`, 100 publishes against the compose stack, measured in the test (phase 1: p99 15.8 ms, [`docs/results/phase1-bench.txt`](results/phase1-bench.txt)) | None: the assignment service exports no config metrics (D50), so propagation isn't measured in production. That would need an SDK-side "snapshot installed" timestamp exported by clients |
+
+The freshness SLO has no dedicated alert at 06:00. `PipelineRunFailed` fires within one scrape and rule evaluation of the failure (measured: [`docs/results/v2/alerts/`](results/v2/alerts/)). A run that never starts (scheduler down, DAG paused) is only caught by `ResultsStale`, 26 hours later. Closing that gap needs Airflow's scheduler heartbeat in Prometheus (e.g. its OpenTelemetry metrics through a collector), which is listed in PROGRESS as a follow-up.
+

@@ -57,8 +57,13 @@ for img in "${IMAGES[@]}"; do
 done
 
 log "helm upgrade --install"
+# MONITORING=1 keeps the monitoring objects of `make monitoring-up` (the values
+# are not reused, so a plain upgrade switches them off again).
+MON=()
+[[ "${MONITORING:-0}" == 1 ]] && MON=(--set metrics.serviceMonitor.enabled=true
+  --set metrics.prometheusRule.enabled=true --set metrics.grafanaDashboard.enabled=true)
 helm upgrade --install abp deploy/helm/abplatform -n "$NS" --create-namespace \
-  --set image.tag="$TAG" "${IDS[@]}" \
+  --set image.tag="$TAG" "${IDS[@]}" "${MON[@]}" \
   --wait --wait-for-jobs --timeout 15m "$@" 2>&1 | grep -v '^$'
 kubectl -n "$NS" get pods -o wide
 

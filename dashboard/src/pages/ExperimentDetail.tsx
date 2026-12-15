@@ -4,6 +4,7 @@ import { Banner } from "../components/Banner";
 import { CIChart } from "../components/CIChart";
 import { Health } from "../components/Health";
 import { LiveHealth } from "../components/LiveHealth";
+import { Provenance } from "../components/Provenance";
 import { Scorecard } from "../components/Scorecard";
 import { Timeseries } from "../components/Timeseries";
 import { date, metricLabel } from "../format";
@@ -84,12 +85,13 @@ export function ExperimentDetail({ id, tab }: { id: number; tab: Tab }) {
             <p className="muted">No results yet.</p>
           ) : (
             <>
-              <Scorecard rows={rows} cuped={cuped} onCupedChange={setCuped} />
-              <CIChart rows={rows} cuped={cuped} />
+              <Scorecard rows={rows} />
+              <CIChart rows={rows} cuped={false} />
             </>
           )}
         </>
       )}
+      {tab === "scorecard" && res.data.provenance && <Provenance p={res.data.provenance} />}
       {tab === "timeseries" && (
         <TimeseriesTab id={id} cuped={cuped} onCupedChange={setCuped} />
       )}

@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"abplatform/guardrails/actions"
-	"abplatform/guardrails/engine"
-	"abplatform/guardrails/internal/testdb"
+	"github.com/yluoc/experimentation_platform/guardrails/actions"
+	"github.com/yluoc/experimentation_platform/guardrails/engine"
+	"github.com/yluoc/experimentation_platform/guardrails/internal/testdb"
 )
 
 func pgExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
