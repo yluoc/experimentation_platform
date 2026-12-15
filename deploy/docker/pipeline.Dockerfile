@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# Python image: simulator, dataset adapters (phase 11), analysis (PySpark, local mode), Dagster webserver /
-# daemon / CLI, migrations. Build context: repo root.
+# Python tools image: simulator, dataset adapters and replay (phase 11), the SQL
+# analysis CLI, migrations (the Helm setup Job). The scheduled pipeline runs in
+# the Airflow image (deploy/docker/airflow.Dockerfile). Build context: repo root.
 #   docker build -f deploy/docker/pipeline.Dockerfile -t abplatform/pipeline .
-# Not small (PySpark wheel + a JRE are most of it); see DECISIONS.md D46.
 
 FROM golang:1.27.4 AS gobuild
 WORKDIR /src
@@ -30,10 +30,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -ldflags="-s -w" -o /out/replay ./replay/cmd/replay
 
 FROM python:3.12-slim-bookworm
-# Java 17 for PySpark 3.5; psql for migrations and simulator.register.
+# psql for migrations, dataset registration and the demo's results table.
 # upgrade: pick up Debian security fixes newer than the base image.
 RUN apt-get update && apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends openjdk-17-jre-headless postgresql-client && \
+    apt-get install -y --no-install-recommends postgresql-client && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.11.29 /uv /usr/local/bin/uv
 RUN groupadd -g 65532 abp && useradd -u 65532 -g 65532 -m -d /home/abp abp && \
@@ -41,17 +41,16 @@ RUN groupadd -g 65532 abp && useradd -u 65532 -g 65532 -m -d /home/abp abp && \
 WORKDIR /app
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never PATH=/opt/venv/bin:$PATH PYTHONPATH=/app \
-    ABP_BIN_DIR=/app/bin DAGSTER_HOME=/data/dagster
+    ABP_BIN_DIR=/app/bin
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project
 COPY --from=gobuild /out/ /app/bin/
 COPY simulator simulator
 COPY analysis analysis
-COPY orchestration orchestration
+COPY pipeline pipeline
 COPY validation validation
 COPY datasets datasets
 COPY assignment/migrations assignment/migrations
-COPY deploy/migrate.sh deploy/demo-pipeline.sh deploy/dagster.yaml deploy/
+COPY deploy/migrate.sh deploy/demo-pipeline.sh deploy/
 USER 65532:65532
-EXPOSE 3000
-CMD ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-m", "orchestration.definitions"]
+CMD ["python", "-m", "analysis", "--help"]

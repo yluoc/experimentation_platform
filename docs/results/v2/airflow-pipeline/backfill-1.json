@@ -1,0 +1,138 @@
+{
+  "waited_seconds": 188.3,
+  "run_seconds": 202.8,
+  "runs": [
+    {
+      "run_date": "2026-11-16",
+      "run_id": "scheduled__2026-11-17T02:00:00+00:00",
+      "run_type": "scheduled",
+      "trigger": "scheduled",
+      "state": "success",
+      "seconds": 24.5,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-17",
+      "run_id": "backfill__2026-11-18T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 21.3,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-18",
+      "run_id": "backfill__2026-11-19T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 16.0,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-19",
+      "run_id": "backfill__2026-11-20T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 15.2,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-20",
+      "run_id": "backfill__2026-11-21T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 17.8,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-21",
+      "run_id": "backfill__2026-11-22T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 17.1,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-22",
+      "run_id": "backfill__2026-11-23T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 16.9,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-23",
+      "run_id": "backfill__2026-11-24T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 17.1,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-24",
+      "run_id": "backfill__2026-11-25T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 17.8,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-25",
+      "run_id": "backfill__2026-11-26T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 19.1,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    },
+    {
+      "run_date": "2026-11-26",
+      "run_id": "backfill__2026-11-27T02:00:00+00:00",
+      "run_type": "backfill",
+      "trigger": "backfill",
+      "state": "success",
+      "seconds": 20.0,
+      "tasks": 13,
+      "not_success": {
+        "guardrail_checks": "failed"
+      }
+    }
+  ]
+}

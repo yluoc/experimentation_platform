@@ -1,0 +1,112 @@
+# Phase 14: make chart-check, make k3d-up, then deploy/k3d-airflow-check.sh
+# date: 2026-12-14T07:51:40Z  commit: 67bd937-dirty (phase 14 tree, uncommitted)
+# k3d version v5.9.0 k3s version v1.35.5-k3s1 (default) ; helm v4.3.2+g8346aaa
+# images built locally (after/images.txt) and imported with k3d image import; the phase 7 cluster and release, upgraded (the volume still holds v1 Dagster outputs under /data/dagster and /data/runs/pipeline)
+
+$ make chart-check
+helm lint deploy/helm/abplatform
+==> Linting deploy/helm/abplatform
+[INFO] Chart.yaml: icon is recommended
+
+1 chart(s) linted, 0 chart(s) failed
+exit 0
+
+$ make k3d-up
+deploy/k3d-up.sh
+
+== cluster abplatform (0 s)
+INFO[0000] Using the k3d-tools node to gather environment information 
+INFO[0000] Starting new tools node...                   
+INFO[0000] Starting node 'k3d-abplatform-tools'         
+INFO[0000] Starting new tools node...                   
+INFO[0001] Starting node 'k3d-abplatform-tools'         
+INFO[0002] Starting cluster 'abplatform'                
+INFO[0002] All servers already running.                 
+INFO[0002] All agents already running.                  
+INFO[0002] All helpers already running.                 
+INFO[0002] Started cluster 'abplatform'                 
+
+== build images (3 s)
+
+== import images (6 s)
+INFO[0029] Successfully imported image(s)               
+INFO[0029] Successfully imported 5 image(s) into 1 cluster(s) 
+
+== helm upgrade --install (36 s)
+Release "abp" has been upgraded. Happy Helming!
+NAME: abp
+LAST DEPLOYED: Mon Dec 14 02:52:18 2026
+NAMESPACE: abplatform
+STATUS: deployed
+REVISION: 8
+DESCRIPTION: Upgrade complete
+TEST SUITE: None
+NAME                                        READY   STATUS      RESTARTS   AGE     IP            NODE                      NOMINATED NODE   READINESS GATES
+abp-airflow-api-server-6b68497f8f-ncbrx     1/1     Running     0          30s     10.42.0.101   k3d-abplatform-server-0   <none>           <none>
+abp-airflow-dag-processor-967bc6d8d-jvj2d   1/1     Running     0          30s     10.42.0.100   k3d-abplatform-server-0   <none>           <none>
+abp-airflow-scheduler-74489d7658-fpwgt      1/1     Running     0          30s     10.42.0.102   k3d-abplatform-server-0   <none>           <none>
+abp-assignment-84766f5f85-2bzrr             1/1     Running     0          31s     10.42.0.96    k3d-abplatform-server-0   <none>           <none>
+abp-postgres-0                              1/1     Running     0          32m     10.42.0.78    k3d-abplatform-server-0   <none>           <none>
+abp-redpanda-0                              1/1     Running     0          32m     10.42.0.77    k3d-abplatform-server-0   <none>           <none>
+abp-resultsapi-6b8b758c-5gbc8               1/1     Running     0          31s     10.42.0.97    k3d-abplatform-server-0   <none>           <none>
+abp-setup-7-72c2h                           0/1     Completed   0          2m32s   10.42.0.95    k3d-abplatform-server-0   <none>           <none>
+abp-setup-8-hb8bn                           0/1     Completed   0          31s     10.42.0.98    k3d-abplatform-server-0   <none>           <none>
+abp-sink-7bb6d8d7fb-xtsjs                   1/1     Running     0          30s     10.42.0.99    k3d-abplatform-server-0   <none>           <none>
+
+== check the dashboard through the ingress (70 s)
+dashboard HTML OK: http://localhost:8088/
+results API OK: http://localhost:8088/api/experiments
+
+== done (70 s)
+Dashboard:   http://localhost:8088/
+Airflow UI:  kubectl -n abplatform port-forward svc/abp-airflow-api 8080:8080   then http://localhost:8080/
+Remove:      make k3d-down
+exit 0, 70 s
+
+$ deploy/k3d-airflow-check.sh
+$ airflow dags list-import-errors
+No data found
+$ airflow dags list
+dag_id               | fileloc                                   | owners  | is_paused | b
+=====================+===========================================+=========+===========+==
+abplatform_daily     | /opt/airflow/dags/abplatform_daily.py     | airflow | True      | d
+abplatform_late_data | /opt/airflow/dags/abplatform_late_data.py | airflow | True      | d
+                                                                                          
+$ airflow dags trigger abplatform_daily -c '{"run_date": "2026-11-16"}'   (unpaused for the run, paused after)
+  run manual__2026-12-14T07:53:03.513723+00:00: success
+    begin              success
+    duplicates         success
+    exposure_table     success
+    finish             success
+    freshness          success
+    guardrail_checks   success
+    load               success
+    results            success
+    schema             success
+    srm_checks         failed
+    suffstats          success
+    unit_metrics       success
+    volume             success
+$ ls /data/pipeline/date=2026-11-16; the freshness task's error, if any
+/data/pipeline/date=2026-11-16:
+checks
+exposure_table.json
+guardrail_checks.json
+inputs.json
+load.json
+results.parquet
+srm_checks.json
+stages
+suffstats.json
+suffstats.parquet
+summary.json
+unit_metrics.json
+
+/data/pipeline/date=2026-11-16/checks:
+duplicates.json
+freshness.json
+guardrails.json
+schema.json
+srm.json
+volume.json
+exit 0

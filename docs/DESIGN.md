@@ -11,7 +11,7 @@ Status: updated in phase 11 (new §17, real datasets). Phase 10 added §16 (real
 - Targeting rules, holdouts, and **safe ramping**: a unit never changes variant during an experiment.
 - An event pipeline (Protobuf → Kafka → hourly Parquet) with at-least-once delivery and idempotent output files.
 - An analysis engine that is statistically correct and *proven* correct: Welch t-test, delta method for ratio metrics, CUPED, SRM checks, always-valid sequential p-values (mSPRT).
-- A daily orchestrated pipeline (Dagster), a results API and a dashboard.
+- A daily orchestrated pipeline (Airflow), a results API and a dashboard.
 - Reproducibility: every number in the docs comes from a seeded command whose raw output is saved under `docs/results/`.
 
 **Non-goals**
@@ -29,11 +29,11 @@ Status: updated in phase 11 (new §17, real datasets). Phase 10 added §16 (real
  operator ─────────────► assignment svc ───────────────────────────────► Go SDK (in app)
                           │  ▲                                             │ local eval
                           ▼  │ LISTEN/NOTIFY                               │ exposures (async)
-                        Postgres  ◄─── results ─── analysis (Spark+stats)  ▼
+                        Postgres  ◄─── results ─── analysis (SQL+stats)    ▼
                           ▲                          ▲                   Kafka/Redpanda
                           │                          │ Parquet           (exposures.v1,
                    results API ◄── dashboard        sink ◄──────────────  metrics.v1)
-                                                    Dagster schedules analysis daily
+                                                    Airflow schedules analysis daily
 ```
 
 ## 3. Data model (Postgres)
@@ -228,7 +228,7 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 
 **Implementation (phase 3).** Two layers, as the brief requires:
 
-- `analysis/jobs/` (PySpark) reads `data/{exposures,metrics}/date=*/hour=*/*.parquet`; it never reads `late/` or `*.tmp`. It dedupes each topic by `event_id`, keeping the copy with the earliest `(ingest_ts, partition, offset)`, and builds the exposure table: `t0`, the first variant, and `t_conflict`. It then sums each raw metric per unit and UTC day from `t0`, and accumulates the sums over days. The output is one row per (experiment, variant, metric, as-of day) with `n` and the sums. Every snapshot uses only events before its own end, so the run for day D reproduces what the run for any earlier day would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
+- `analysis/sql/` (DuckDB, run by `analysis/sqlengine.py`; PySpark until phase 14, D70) reads `data/{exposures,metrics}/date=*/hour=*/*.parquet`; it never reads `late/` or `*.tmp`. It dedupes each topic by `event_id`, keeping the copy with the earliest `(ingest_ts, partition, offset)`, and builds the exposure table: `t0`, the first variant, and `t_conflict`. It then sums each raw metric per unit and UTC day from `t0`, and accumulates the sums over days. The output is one row per (experiment, variant, metric, as-of day) with `n` and the sums. Every snapshot uses only events before its own end, so the run for day D reproduces what the run for any earlier day would have computed from the same data. That makes re-runs idempotent and gives the mSPRT its looks.
 - `analysis/stats/` is pure numpy/scipy, one module per formula, and each has a reference test. `analysis/results.py` turns the sufficient statistics into results rows.
 - A run for date D writes `results/date=D/suffstats.parquet` and `results/date=D/results.parquet` for every as-of day from the start to D, plus `summary.json`. It also upserts the results into the Postgres `results` table, keyed on (experiment, variant, metric, as_of_date) (migration `0002_results.sql`).
 - Experiment definitions come from a registry document, `experiments.json` (`analysis/spec.py`): ids, variants and weights, start and stop times, primary metric, guardrails and `pre_days`. The simulator writes it, and phase 5 will build it from Postgres.
@@ -238,19 +238,19 @@ Rejecting when `p_t ≤ α` controls the type-I error at α under continuous mon
 | Failure | Detection | Behavior |
 |---|---|---|
 | Config server down | SDK stream errors; `config_age_seconds` grows; server health check | SDKs keep evaluating on last-known-good snapshot; reconnect with jittered backoff. New SDK processes serve defaults (no exposures) until connected. Admin changes are unavailable, never half-applied (single transaction). |
-| Postgres down | admin API 5xx; server LISTEN connection drops | Config server keeps serving its in-memory snapshot. Publishes fail atomically. Analysis writes to `results` fail and Dagster retries. |
+| Postgres down | admin API 5xx; server LISTEN connection drops | Config server keeps serving its in-memory snapshot. Publishes fail atomically. Analysis writes to `results` fail; the run fails and alerts, and a re-run or backfill repeats it. |
 | Kafka down | producer errors; `exposures_dropped` rises; sink consumer lag metric | SDK queue fills, then drops with counter (§6); evaluation unaffected. App metric emitters follow the same policy. Expected effect: fewer units, no bias. A drop-rate alert fires. |
 | Late events | sink compares event `ts` to the record's `ingest_ts`; `late_events` counter | Within the lateness window (48h) the event lands in its event-time partition, and the sensor re-materializes that date and later cumulative results (phase 5). Older events go to `data/late/` and are counted, not analyzed. |
-| Duplicate events | duplicate `event_id` rate (Dagster check) | The sink keeps them (each Kafka record written once). Removed by `event_id` dedupe in analysis. A rate above threshold raises a warning, since it hints at a producer bug. |
+| Duplicate events | duplicate `event_id` rate (pipeline check) | The sink keeps them (each Kafka record written once). Removed by `event_id` dedupe in analysis. A rate above threshold raises a warning, since it hints at a producer bug. |
 | Undecodable record | `decode_errors_total`, `dead_lettered_total` | Produced to `deadletter.v1` with its source position and the error, then skipped. The sink keeps running. |
-| Partially written partition | `.tmp` files left behind; Dagster freshness check | Only renamed `*.parquet` files are visible. A crash before rename leaves a `.tmp` that is overwritten on retry and cleaned up on start. Analysis for hour H runs only after the watermark passes H plus a grace period. |
+| Partially written partition | `.tmp` files left behind; pipeline freshness check | Only renamed `*.parquet` files are visible. A crash before rename leaves a `.tmp` that is overwritten on retry and cleaned up on start. Analysis for hour H runs only after the watermark passes H plus a grace period. |
 | Clock skew on producers | `|ts − ingest_ts|` distribution; `clock_skew_events` counter | If event `ts` is more than 1h ahead of `ingest_ts` (an event from the future), the sink partitions by `ingest_ts` instead and counts it. Events too far in the past are handled as late events (row above). Analysis uses first exposure *per unit*, so small skew only shifts boundaries by seconds. |
 | Unit in two variants | count from the exposure table | Excluded and reported (§9). Above 0.1%, flagged. |
 | Exposure loss in one arm | SRM check | Results marked untrusted; banner. |
 
 ## 11. Validation plan (phase 4)
 
-A simulator with known ground truth produces sufficient statistics directly (fast path) for thousands of runs, plus one end-to-end run through Kafka, the sink and Spark that must match the fast path.
+A simulator with known ground truth produces sufficient statistics directly (fast path) for thousands of runs, plus one end-to-end run through Kafka, the sink and the SQL engine that must match the fast path.
 
 1. **A/A:** 2,000 runs each for a mean metric (sessions), a heavy-tailed metric (revenue) and a ratio metric (CTR). The false-positive rate at α = 0.05 must have a 95% binomial CI containing 0.05. Also a p-value histogram and a QQ plot against Uniform(0,1). Repeated with CUPED.
 2. **Injected effects** (+1%, +2%, +5% relative at several n): CI coverage ≈ 95%, bias, power; CUPED variance reduction and the n needed for 80% power with vs without CUPED.
@@ -261,7 +261,7 @@ A simulator with known ground truth produces sufficient statistics directly (fas
 
 If a check fails, the bug gets fixed, not the test tuned, and the bug is recorded in DECISIONS.md.
 
-**Implementation (phase 4):** `validation/` (`make validate`). The fast path is the simulator's own model, a numpy twin of the Spark suffstats job and the production `analysis.results` (D29). §5 also uses an outcome-dependent drop mode (D30). Results and charts: [VALIDATION.md](VALIDATION.md).
+**Implementation (phase 4):** `validation/` (`make validate`). The fast path is the simulator's own model, a numpy twin of the SQL engine's suffstats and the production `analysis.results` (D29). §5 also uses an outcome-dependent drop mode (D30). Results and charts: [VALIDATION.md](VALIDATION.md).
 
 ## 12. Simulator (phase 2)
 
@@ -274,47 +274,47 @@ The simulator ([`simulator/`](../simulator/)) produces traffic with **known grou
 - **Faults** (all seeded): `--drop-treatment-exposures` (drop non-control exposures), `--duplicate-rate` (same `event_id` delivered twice, up to 60 s apart), `--late-rate` (ingest delay `U(0, 2 × lateness)`, so about half of them land in `late/`), `--cross-variant-units` (an extra exposure in another variant, later in the window).
 - **Output:** events go to `sink/cmd/emit` as tab-separated lines. It encodes the real Protobuf events and either produces them to Kafka with record timestamp = simulated arrival time, or writes Parquet directly through the sink's own `batch` package (D22). Both write identical schema and placement; `sink/cmd/pqcheck` verifies either tree against `ground_truth.json`.
 
-## 13. Orchestration (phase 5)
+## 13. Orchestration (phase 5; Airflow since phase 13)
 
-A Dagster code location ([`orchestration/`](../orchestration/)) runs the analysis every day as partitioned assets.
+Two Apache Airflow 3 DAGs ([`airflow/dags/`](../airflow/dags/)) run the analysis. They are thin wrappers: every step is a plain function in [`pipeline/`](../pipeline/), with no Airflow imports, tested without Airflow (D72, D78). v1 ran the same steps as Dagster assets; the decisions that carried over keep their numbers (D34–D39).
 
 ```
-raw_exposures ─► exposure_table ─► unit_metrics ─► suffstats ─► experiment_results ─► srm_checks
-raw_metrics ─────────────────────┘                                                └─► guardrail_checks
+abplatform_daily (02:00 UTC, catchup, one run at a time)
+  begin ─► freshness ─┐
+        └► schema ────┴► exposure_table ► unit_metrics ► suffstats ► results ► load ─┐
+   finish (all_done) ◄── volume, duplicates, srm_checks, guardrail_checks ◄──────────┘
+
+abplatform_late_data (every 30 min): stale dates from pipeline_runs ─► trigger abplatform_daily per date
 ```
 
-- **Partitions.** One partition is one UTC run date D. Partition D recomputes every daily snapshot of every experiment from its start to D (D27). Its outputs are in `<results_root>/date=D/`:
-  - `inputs.json`;
-  - one Parquet directory per stage: `exposure_table`, `unit_metrics`, `suffstats`, `results`;
-  - `summary.json`, `srm_checks.json` and `guardrail_checks.json`.
-- **Writes.** `experiment_results` also upserts into Postgres `results`, and `srm_checks` sets `trust_status`.
-- **Raw data.** `raw_exposures` and `raw_metrics` are observable source assets over the sink's tree, versioned per date.
-- **Running the job:**
-  - one Spark session per run (in-process executor; D33);
-  - at most one run at a time (`deploy/dagster.yaml`).
-- **Idempotency.** Each output is written to a temporary sibling and swapped in (D39). Day D's result depends only on raw files, never on another partition's output. Re-running a date therefore replaces its outputs with identical rows, in any order.
+- **Which day a run analyses.** The run that fires at D+1 02:00 UTC (its logical date) analyses the closed UTC day D. The two hours are the sink's settle time. A late-data re-run names its day in `conf.run_date` (D78).
+- **Steps.** The run for D recomputes every daily snapshot of every experiment from its start to D (D27). Each analysis task runs one SQL stage (§9) in its own DuckDB session and passes its tables on as Parquet. The outputs in `<results_root>/date=D/` are byte-identical to `python -m analysis --date D`:
+  - `inputs.json`, `stages/`, `suffstats.parquet`, `results.parquet` and `summary.json`;
+  - check markers and verdicts (`checks/`, `srm_checks.json`, `guardrail_checks.json`).
+- **Writes.** `load` upserts Postgres `results`, and `srm_checks` sets `trust_status`. Both take an advisory lock, because a backfill run can run beside a scheduled one (D78).
+- **Idempotency.** Each output is written to a temporary sibling and swapped in (D39). Day D's result depends only on raw files, never on another day's output, so re-running a date gives identical bytes, and the same Postgres rows apart from `computed_at`.
+- **Run records.** Each run inserts a `pipeline_runs` row (migration 0006): run date, input fingerprint, engine, start and finish times, status, trigger, read range, input files and bytes, and each check's result.
 - **Backfills and late data (D34).**
   - **Why results go stale.** Results are cumulative: the run for D reads every `date=` partition from the earliest pre-period to D. An event that arrives late, within the sink's 48 h window, lands in an old partition d. That invalidates every run date D ≥ d, and nothing earlier.
-  - **Detecting it.** Each run records a fingerprint of its inputs: the registry plus every input file's path, size and mtime. A partition is stale when the fingerprint now differs.
-  - **The sensor.** `late_data_sensor` re-runs stale partitions once their files have settled for 5 minutes.
-  - **Backfills.** `make backfill START=… END=…` runs the range and every later materialized date (`--no-cascade` to opt out).
-- **Schedule.** `daily_analysis_schedule` runs at 02:00 UTC for the day that just closed.
-- **Data-quality checks (D36).** They run in the asset that first reads a topic.
+  - **Detecting it.** The fingerprint covers the registry plus every input file's path, size and mtime. A date is stale when the fingerprint of its newest finished run differs from the files now.
+  - **Re-running.** `abplatform_late_data` triggers `abplatform_daily` for each stale date whose files have settled for 5 minutes, and for every later analysed date. The run id carries the new fingerprint, so a change is re-run once.
+  - **Backfills.** `make backfill START=… END=…` runs `airflow backfill create` for the range and every later analysed date (`NO_CASCADE=1` to opt out).
+- **Data-quality checks (D36).**
 
-  | Check | Asset | Severity | Fault that triggers it |
+  | Check | Task | Severity | Fault that triggers it |
   |---|---|---|---|
-  | Freshness: newest hour ≤ 3 h before the end of D | exposure_table, unit_metrics | **blocking** | `--outage-start … --outage-hours` at the end of the window |
-  | Schema: required columns, no null/empty keys | exposure_table, unit_metrics | **blocking** | `--schema-drift-date` |
-  | Volume: ±50% of the trailing 7-day median | exposure_table, unit_metrics | warn | a whole-day `--outage-…` |
-  | Duplicates: ≤ 2% of rows repeat an `event_id` | exposure_table, unit_metrics | warn | `--duplicate-rate 0.05` |
+  | Freshness: newest hour ≤ 3 h before the end of D | freshness | **blocking** | `--outage-start … --outage-hours` at the end of the window |
+  | Schema: required columns, no null/empty keys | schema | **blocking** | `--schema-drift-date` |
+  | Volume: ±50% of the trailing 7-day median | volume | warn | a whole-day `--outage-…` |
+  | Duplicates: ≤ 2% of rows repeat an `event_id` | duplicates | warn | `--duplicate-rate 0.05` |
   | SRM (p < 0.001) → results untrusted | srm_checks | warn | `--drop-treatment-exposures` |
   | Guardrail FAIL on the latest day | guardrail_checks | warn | a harmful latency effect |
 
-  - **A blocking failure** fails the step, and no downstream asset runs.
-  - **A warning** shows on the asset in the UI, and the run continues.
-- **Alerts.** Every failed check, and every failed run (`alert_on_run_failure`), is POSTed as JSON to `ABP_ALERT_WEBHOOK`. Locally that is the stub in `orchestration/webhook.py`, which appends to a file. A failed POST is logged and never fails the run.
-- **Metrics (D35).** Each materialization records its duration and row counts as Dagster metadata, which the UI plots per partition.
+  - **A blocking failure** fails its task, and nothing downstream runs.
+  - **A warning** fails its own task (red in the UI, alert sent). `finish` runs on `all_done`, so the run and the results stay successful.
+- **Alerts.** Every failed check, and every unexpected task error (failure callback), is POSTed as JSON to `ABP_ALERT_WEBHOOK`. Locally that is the stub in `pipeline/webhook.py`, which appends to a file. A failed POST is logged and never fails the run.
 - **Registry.** `ABP_REGISTRY` is either an `experiments.json` or `postgres`, built from `experiments` and `variants` (D38).
+- **Running it.** Airflow runs from its own image built on the official slim `apache/airflow` image (D75, D79), with the LocalExecutor and its metadata in its own Postgres database. Compose runs `airflow standalone` on :8080; Helm runs the scheduler, API server and DAG processor (§15).
 
 ## 14. Results API and dashboard (phase 6)
 
@@ -345,7 +345,7 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
     - *Time series:* cumulative lift with its CI band per day, and naive vs always-valid p-values on a log scale against α, with a sentence on what daily peeking would have concluded.
     - *Health:* new units per variant per day, observed vs expected split at the newest date, and new units / day share / SRM p per day.
   - **Admin:** experiments from the admin API with start / stop / ramp; create-experiment form (layer, owner, metrics, guardrails, variants with weights, allocation, targeting JSON); create layer. Errors show the service's status and message (409 for unsafe ramps).
-- **Data for the demo:** `make demo` registers the three real datasets as imported experiments and runs the Dagster job for the last day, which loads every daily snapshot into `results` and sets trust. (Until D69, `make dashboard-data` loaded a simulated set with an SRM-faulted experiment.)
+- **Data for the demo:** `make demo` registers the three real datasets as imported experiments and runs the Airflow DAG for the last day, which loads every daily snapshot into `results` and sets trust. (Until D69, `make dashboard-data` loaded a simulated set with an SRM-faulted experiment.)
 
 
 ## 15. Deployment and CI (phase 7)
@@ -353,13 +353,13 @@ browser ──► resultsapi :8091 ──► Postgres (results, experiments, var
 ```
 make demo (docker compose)                 make k3d-up (Helm chart deploy/helm/abplatform)
   postgres, redpanda      (infra)            StatefulSets: postgres, redpanda
-  assignment, sink, resultsapi, dagster      Deployments: assignment, sink, resultsapi (+Ingress),
-  pipeline (one-shot: datasets, analyze)                  dagster-webserver, dagster-daemon
-                                             Jobs: setup (topics, migrations); no demo data (D68)
+  assignment, sink, resultsapi, airflow      Deployments: assignment, sink, resultsapi (+Ingress),
+  pipeline (one-shot: datasets, replay)                   airflow-scheduler, -api-server, -dag-processor
+                                             Jobs: setup (topics, migrations, Airflow db); no demo data (D68)
 ```
 
-- **Images** (`deploy/docker/`): the Go services on distroless/static as uid 65532, with the results API carrying the built dashboard; one Python `pipeline` image for the simulator, Spark analysis, Dagster and migrations (D46).
-- **Data path:** SDKs or a replay (`make demo`: the real datasets, `deploy/demo-pipeline.sh`) → Kafka → sink → Parquet volume → Dagster job (Spark + stats) → Postgres → results API → dashboard (D45, D47). The Kubernetes chart runs the same services but loads no demo data (D68).
+- **Images** (`deploy/docker/`): the Go services on distroless/static as uid 65532, with the results API carrying the built dashboard; a Python `pipeline` tools image for the simulator, the dataset steps, the analysis CLI and migrations, and the `airflow` image for the DAGs (D46, D75, D79).
+- **Data path:** SDKs or a replay (`make demo`: the real datasets, `deploy/demo-pipeline.sh`) → Kafka → sink → Parquet volume → Airflow DAG (SQL + stats) → Postgres → results API → dashboard (D45, D47). The Kubernetes chart runs the same services but loads no demo data (D68).
 - **Start-up order** without hooks: init containers wait for the newest migration or for the topics (D48).
 - **Observability:** `/metrics` on the assignment service, sink and results API, with Prometheus scrape annotations (D50).
 - **CI** (`.github/workflows/`): `ci.yml` on every push/PR, `images.yml` on main (build, Trivy, push, k3d smoke test), `nightly.yml` (A/A calibration gate) (D49, D51).
@@ -459,7 +459,7 @@ data/datasets/<name>/events.tsv   emit line format, event-time order; + units.cs
   │  bin/replay -mode kafka   → exposures.v1 / metrics.v1 (key unit_id, paced, checkpointed) → sink
   │  bin/replay -mode parquet → the sink's Parquet layout directly (D61)
   ▼
-analysis (Spark + stats) → results; python -m datasets check (vs reference) / compare (Kafka vs direct)
+analysis (SQL + stats) → results; python -m datasets check (vs reference) / compare (Kafka vs direct)
 ```
 
 | | Hillstrom (id 900) | Cookie Cats (901) | Criteo uplift v2.1 (902) |

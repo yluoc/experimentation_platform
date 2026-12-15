@@ -1,6 +1,6 @@
 # abplatform: an experimentation platform (feature flags + A/B analysis)
 
-abplatform assigns users to experiments and measures the result, end to end. A Go SDK evaluates feature flags **locally** from a config snapshot pushed over gRPC: deterministic xxHash64 bucketing, mutually exclusive layers, targeting rules and holdouts, with no network call per check. Exposure and metric events go as Protobuf through Kafka (Redpanda) into hourly Parquet. PySpark reduces them to per-variant sufficient statistics, and a small numpy/scipy library turns those into results: Welch t-tests, the delta method for ratio metrics, CUPED, sample-ratio-mismatch checks and always-valid mSPRT p-values. Dagster runs this daily with backfills and data-quality checks. A Go results API and a React dashboard show scorecards with CIs, guardrails and an SRM banner, plus an admin UI that refuses unsafe ramps. A simulator with exact ground truth checks the statistics with about 20,000 simulated experiments. Three public A/B tests (Hillstrom, Cookie Cats, Criteo uplift) are replayed through the whole pipeline as the demo data, and their results match an independent analysis of the raw files.
+abplatform assigns users to experiments and measures the result, end to end. A Go SDK evaluates feature flags **locally** from a config snapshot pushed over gRPC: deterministic xxHash64 bucketing, mutually exclusive layers, targeting rules and holdouts, with no network call per check. Exposure and metric events go as Protobuf through Kafka (Redpanda) into hourly Parquet. Plain DuckDB SQL reduces them to per-variant sufficient statistics and the closed-form scorecard, and a small numpy/scipy library turns those into results: Welch t-tests, the delta method for ratio metrics, CUPED, sample-ratio-mismatch checks and always-valid mSPRT p-values. Apache Airflow runs this daily with backfills, late-data re-runs and data-quality checks. A Go results API and a React dashboard show scorecards with CIs, guardrails and an SRM banner, plus an admin UI that refuses unsafe ramps. A simulator with exact ground truth checks the statistics with about 20,000 simulated experiments. Three public A/B tests (Hillstrom, Cookie Cats, Criteo uplift) are replayed through the whole pipeline as the demo data, and their results match an independent analysis of the raw files.
 
 ```mermaid
 flowchart LR
@@ -11,7 +11,7 @@ flowchart LR
   APP([app / simulator]) -- metric events --> K
   K --> SINK[sink<br/>Go, Kafka → Parquet]
   SINK --> PQ[(hourly Parquet<br/>date=/hour=)]
-  PQ --> DAG[Dagster daily partitions<br/>PySpark sufficient stats → stats library]
+  PQ --> DAG[Airflow daily DAG<br/>DuckDB SQL stages → stats library]
   DAG -- results, trust status --> PG
   PG --> RAPI[results API<br/>Go]
   RAPI --> UI[React dashboard]
@@ -32,7 +32,7 @@ Every number links to the raw output it was copied from. Machine: AMD Ryzen 9 78
 | CUPED variance reduction and sample size (sessions, 14-day pre-period) | variance **−43.8%**; users for 80% power at +2%: **149,848 raw → 84,177 with CUPED (44% fewer)** | [n80.json](docs/results/validation/n80.json), [power.json](docs/results/validation/power.json) |
 | Peeking: A/A, 28 daily looks, stop at the first p < 0.05 (sessions) | naive **0.173 [0.157, 0.191]** vs mSPRT always-valid **0.004 [0.002, 0.009]** | [peeking.json](docs/results/validation/peeking.json) |
 | SRM detection at 1% exposure loss (≈189k units, χ² at α = 0.001) | **0.157 [0.117, 0.203]** (theory 0.133); at 2% loss 0.840; false alarms 0.0007 over 16,300 fault-free runs | [srm.json](docs/results/validation/srm.json) |
-| `make demo` on the real datasets (Hillstrom, Cookie Cats, 5% of Criteo: 1.81M events through Kafka, Dagster, dashboard) | **231 s** with the images built (adapt + replay 25 s, sink drain 72 s, Dagster job + checks 120 s) | [datasets/demo.txt](docs/results/datasets/demo.txt) |
+| `make demo` on the real datasets (Hillstrom, Cookie Cats, 5% of Criteo: 1.81M events through Kafka, Airflow, dashboard) | **147 s** with the images built (adapt + replay 24 s, sink drain 69 s, register + Airflow run 28 s); v1 with Spark + Dagster: 218 s | [v2/after/demo.txt](docs/results/v2/after/demo.txt), [before-after](docs/results/v2/before-after.md) |
 | Real-data replay, full Criteo (14.68M events) | direct to Parquet **516k events/s**; Kafka producer 785k events/s; sink 294k rows/s | [datasets/replay.txt](docs/results/datasets/replay.txt) |
 | Pipeline vs an independent pandas/scipy analysis of the raw CSVs (3 datasets, all metrics) | **187/187** fields within tolerance (max relative difference 7.8e-15) | [datasets/check_*.txt](docs/results/datasets/) |
 
@@ -43,7 +43,7 @@ What these numbers mean:
 
 ## Quick start
 
-Needs Docker with Compose v2, `make`, `bash` and `curl`; Go, Python, Spark and Node run inside the images. The demo runs on three real public A/B datasets, which `make datasets` downloads first; that step also needs [uv](https://docs.astral.sh/uv/) and a Kaggle API token.
+Needs Docker with Compose v2, `make`, `bash` and `curl`; Go, Python and Node run inside the images. The demo runs on three real public A/B datasets, which `make datasets` downloads first; that step also needs [uv](https://docs.astral.sh/uv/) and a Kaggle API token.
 
 ```bash
 git clone https://github.com/yluoc/experimentation_platform.git && cd experimentation_platform
@@ -56,14 +56,14 @@ Without credentials, `make datasets` prints where to download each file by hand 
 
 `make demo` ([deploy/demo.sh](deploy/demo.sh)) does the following:
 1. Builds the images and starts Postgres and Redpanda.
-2. Creates topics and a fresh `abp_demo` database, and starts the assignment service, sink, results API and Dagster.
+2. Creates topics and a fresh `abp_demo` database, and starts the assignment service, sink, results API and Airflow.
 3. Adapts Hillstrom, Cookie Cats and a 5% sample of Criteo into events and replays them into Kafka: 1.81M events.
 4. Waits until the sink has committed everything to Parquet.
-5. Registers the experiments, runs the Dagster job and prints the results.
+5. Registers the experiments, runs the Airflow DAG for the last day (`airflow backfill create`) and prints the results.
 
 The real datasets take **231 s** with the images built ([demo.txt](docs/results/datasets/demo.txt)). The dashboard then shows the three imported experiments described in [Real datasets](#real-datasets).
 
-Then open **http://localhost:8091/** for the dashboard and http://localhost:3000/ for the Dagster UI. Stop the app containers with `make demo-down`, and Postgres and Redpanda with `make down`.
+Then open **http://localhost:8091/** for the dashboard and http://localhost:8080/ for the Airflow UI (Redpanda Console moved to :8081). Stop the app containers with `make demo-down`, and Postgres and Redpanda with `make down`.
 
 ### Kubernetes (k3d)
 
@@ -73,17 +73,17 @@ make k3d-down
 ```
 
 [deploy/helm/abplatform](deploy/helm/abplatform) is a single chart. It runs:
-- the assignment service, sink, results API (with the dashboard, behind a Traefik ingress), and the Dagster webserver and daemon;
+- the assignment service, sink, results API (with the dashboard, behind a Traefik ingress), and Airflow (scheduler, API server, DAG processor; LocalExecutor);
 - single-node Postgres and Redpanda;
-- a setup Job (topics, migrations).
+- a setup Job (topics, migrations, the Airflow database).
 
 It deploys the platform without demo data; experiments are created through the admin API. The demo with results is `make demo` (D68).
 
-Every pod has probes, requests and limits, and runs as non-root. Pods that serve metrics carry Prometheus scrape annotations. Needs `k3d`, `helm` and `kubectl`. Measured run: [phase7-k3d.txt](docs/results/phase7-k3d.txt).
+Every pod has probes, requests and limits, and runs as non-root. Pods that serve metrics carry Prometheus scrape annotations. Needs `k3d`, `helm` and `kubectl`. Measured runs: [phase7-k3d.txt](docs/results/phase7-k3d.txt) (v1), [v2/k3d.txt](docs/results/v2/k3d.txt) (Airflow, a triggered DAG run).
 
 ### Development
 
-Developing needs Go 1.26+, [uv](https://docs.astral.sh/uv/), a JDK 17+ for PySpark, Node 22+ and psql.
+Developing needs Go 1.26+, [uv](https://docs.astral.sh/uv/), Node 22+ and psql; Docker for the Airflow image (`make test-airflow`).
 
 ```bash
 make tools && uv sync && make dashboard-install
@@ -103,12 +103,12 @@ Full design: [docs/DESIGN.md](docs/DESIGN.md). Every non-obvious choice is recor
 - **Safe ramping.** While an experiment runs, the only allowed change is adding buckets. A ramp-down, a split change or a salt change would move users between variants, so the API returns 409 with the reason. A property test over 200 random sequences checks that no unit ever changes variant. Released buckets cool down before reuse.
 - **Exposure semantics.** An exposure is logged when the app asks for a variant, not when the user is assigned. The SDK deduplicates per (unit, experiment, variant), batches, and drops with a counter when the queue is full instead of blocking the app ([D1](docs/DECISIONS.md), [D8](docs/DECISIONS.md)).
 - **Idempotent sink.** Offsets are committed only after the Parquet file is fsynced and renamed into place. After a crash, the sink replays to the same cut, so files are rewritten identically instead of duplicated. Placement depends only on the record. Late events go to `late/`. Duplicates from at-least-once delivery are removed in the analysis by event id ([D20](docs/DECISIONS.md), [D24](docs/DECISIONS.md)).
-- **Sufficient statistics split.** Spark reduces the event rows to per-variant sums (n, Σy, Σy², Σx, Σxy, ...). The statistics run on those few numbers in pure numpy, so they are unit-testable against scipy/statsmodels. A Kafka run and an in-memory fast path agree to 9.3e-15 on the sums and 3.5e-11 on the results.
+- **Sufficient statistics split.** Six DuckDB `.sql` stages reduce the event rows to per-variant sums (n, Σy, Σy², Σx, Σxy, ...) and the closed-form scorecard. Python adds only the distribution functions, CUPED, mSPRT and Benjamini–Hochberg, in a pure numpy library that is unit-tested against scipy/statsmodels. Golden files frozen from the v1 PySpark engine pin the SQL output ([D74](docs/DECISIONS.md), [D79](docs/DECISIONS.md)). On full Criteo (14.68M events) the SQL engine takes 6.7 s against 155.4 s for v1 Spark ([analysis-bench.txt](docs/results/v2/analysis-bench.txt)).
 - **Delta method.** CTR is clicks/impressions per user, a ratio of two per-user sums. A naive per-impression test covers the truth 58% of the time; the delta-method CI covers it 95.2% of the time ([validation §3](docs/VALIDATION.md#3-ratio-metric-naive-per-impression-test-vs-delta-method)).
 - **CUPED.** Uses a 14-day pre-period covariate with a pooled within-variant θ ([D25](docs/DECISIONS.md)). It cut variance by 43.8% on sessions and 0.9% on revenue (revenue is a rare, heavy-tailed outcome).
 - **mSPRT.** Always-valid p-values allow daily peeking: the A/A false-positive rate is 0.4% with peeking, vs 17% for naive repeated t-tests. The cost is power, and the default mixing variance τ is a recorded weakness ([D32](docs/DECISIONS.md)).
 - **SRM as a gate.** A χ² test on unit counts at α = 0.001 flags the experiment and the dashboard blocks its scorecard behind a red banner. Validation shows why this matters: losing 2% of light users' exposures biases an A/A test by +1.18 pp.
-- **Orchestration.** Dagster runs daily UTC partitions, each a full recompute. Input fingerprints let a late-data sensor re-run exactly the affected days. Freshness and schema checks block a run; volume, duplicate, SRM and guardrail checks only warn. See [DESIGN.md §13](docs/DESIGN.md#13-orchestration-phase-5).
+- **Orchestration.** An Airflow DAG runs each closed UTC day as a full recompute over thin wrappers of plain `pipeline/` functions. Input fingerprints in `pipeline_runs` let a late-data DAG re-run exactly the affected days. Freshness and schema checks block a run; volume, duplicate, SRM and guardrail checks only warn. See [DESIGN.md §13](docs/DESIGN.md#13-orchestration-phase-5-airflow-since-phase-13).
 
 ## Real-time guardrails
 
@@ -136,7 +136,7 @@ Next to the daily analysis, a streaming job watches every running experiment min
 
 Three public A/B tests run through the whole platform as **imported experiments**:
 
-- adapter → events → Kafka (or Parquet directly) → sink → Spark → stats → dashboard;
+- adapter → events → Kafka (or Parquet directly) → sink → SQL engine → stats → dashboard;
 - `make demo` uses them by default.
 
 Details:
@@ -191,7 +191,7 @@ Each adapter documents its rule ([datasets/adapters/](datasets/adapters/), D60).
 - 95% CI coverage over 27 effect/size cells pools to 0.9497.
 - Simulated power at the computed sample sizes is 0.797 (target 0.80).
 - SRM detection rates match noncentral-χ² theory.
-- The Kafka → sink → Spark path equals the in-memory path to 3.5e-11.
+- The Kafka → sink → SQL engine path equals the in-memory path to 2.9e-11 ([v2/validation/e2e.json](docs/results/v2/validation/e2e.json); v1 Spark: 3.5e-11).
 
 A nightly CI job re-runs the A/A suite and fails if any false-positive-rate CI stops containing 0.05.
 
@@ -206,18 +206,18 @@ A nightly CI job re-runs the A/A suite and fails if any false-positive-rate CI s
 | Workflow | When | What |
 |---|---|---|
 | [ci.yml](.github/workflows/ci.yml) | every push and PR | lint + unit tests (Go, Python, TypeScript), generated code and golden vectors up to date, Helm chart lint, integration tests on Postgres + Redpanda; on PRs `buf breaking` against the base branch |
-| [images.yml](.github/workflows/images.yml) | push to main | build 4 images, Trivy scan (fails on fixable HIGH/CRITICAL), push to GHCR, k3d smoke test: chart + dashboard and API through the ingress |
+| [images.yml](.github/workflows/images.yml) | push to main | build 5 images, Trivy scan of OS packages and libraries (fails on fixable HIGH/CRITICAL), push to GHCR, k3d smoke test: chart, dashboard and API through the ingress, and a triggered Airflow DAG run |
 | [nightly.yml](.github/workflows/nightly.yml) | daily | A/A validation (2,000 runs); fails if a false-positive-rate CI misses 0.05 |
 
 ## Known limitations and what I'd do next
 
-- **Single node only.** The Helm chart runs Postgres and Redpanda as single replicas, and the sink and Dagster share one ReadWriteOnce volume. Production would need managed Postgres, a 3-broker Kafka, and the sink writing to object storage (S3/MinIO), which it can't do yet.
+- **Single node only.** The Helm chart runs Postgres and Redpanda as single replicas, and the sink and Airflow share one ReadWriteOnce volume. Production would need managed Postgres, a 3-broker Kafka, and the sink writing to object storage (S3/MinIO), which it can't do yet.
 - **mSPRT power.** At the default τ the mixture test is conservative on 28-day tests: 0.17 power vs 0.74 at a fixed horizon for +5% sessions. Next steps are horizon-scaled τ, or a group-sequential design with a fixed number of looks ([D32](docs/DECISIONS.md)).
 - **SRM sensitivity.** At about 95k units per arm the χ² test catches a 1% exposure loss only 16% of the time. That is inherent at α = 0.001. A per-day or per-segment SRM check would catch more logging bugs.
 - **Freshness** is judged from the newest hour partition. The sink doesn't publish a watermark ("hour H is complete"), so a partly written last hour looks fresh.
 - **Metric direction** (higher is better or worse) is not in the data model. The scorecard colours lifts by sign, and guardrails by their verdict.
 - **Go module paths** are local (`abplatform/...`), so `go get` of the SDK from outside the repo doesn't work yet. Fixing that is a mechanical rename to the GitHub path ([D10](docs/DECISIONS.md)).
-- **The `pipeline` image is 1.96 GB** (PySpark + JRE). The Go images are 27–40 MB and have no HIGH/CRITICAL findings. The PySpark 3.5 wheel bundles jars with 82 fixable HIGH/CRITICAL CVEs (Hadoop client, netty, jackson, ...). They are reported on every build but don't block it, because Spark runs only in local mode inside a batch pod ([D51](docs/DECISIONS.md), [scan](docs/results/phase7-trivy.txt)).
+- **The Python images are large.** `airflow` is 1.85 GB (the official slim Airflow image plus duckdb, numpy and scipy) and `pipeline` 997 MB; the Go images are 27–40 MB. Every image is gated on fixable HIGH/CRITICAL findings in OS packages and libraries. One is accepted and listed: CVE-2025-47273, setuptools named in pip's vendor list, whose vulnerable module is not in the image ([D51](docs/DECISIONS.md), [scan](docs/results/v2/after/trivy.txt)). Removing PySpark took `pipeline` from 2.1 GB and 83 library findings to this ([before-after](docs/results/v2/before-after.md)).
 - **Imported experiments have no enrollment end date.** The dataset demo relaxes the freshness check to 360 hours ([D67](docs/DECISIONS.md)). Their always-valid p is missing where there is no pre-period, because the mSPRT prior scale comes from the pre-period mean.
 - **No auth** on the admin or results APIs, and no per-team access control. The audit log records an actor string supplied by the caller.
 - **The results API reads Postgres directly**, with no caching. That is fine for a dashboard and too slow for programmatic polling at scale.

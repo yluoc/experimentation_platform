@@ -1,20 +1,13 @@
-"""Shared pytest fixtures: a Spark session and a migrated Postgres database."""
+"""Shared pytest fixtures: a migrated Postgres database,
+small simulated runs (one per data-quality fault) and a webhook stub."""
 
 import os
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
 import pytest
-
-
-@pytest.fixture(scope="session")
-def spark():
-    from analysis.jobs.spark import session
-
-    s = session(shuffle_partitions=2, driver_memory="2g")
-    yield s
-    s.stop()
 
 
 @pytest.fixture
@@ -43,3 +36,33 @@ def pg_url():
         yield url
     finally:
         psql(base, "-c", f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
+@pytest.fixture(scope="session")
+def datasets(tmp_path_factory):
+    """name -> run directory (data/, experiments.json, ground_truth.json), built on demand
+    from pipeline.testing.FAULTS."""
+    from pipeline.testing import FAULTS, simulate
+
+    root = tmp_path_factory.mktemp("datasets")
+    cache: dict[str, Path] = {}
+
+    def get(name: str) -> Path:
+        if name not in cache:
+            cache[name] = simulate(root / name, FAULTS[name])
+        return cache[name]
+
+    return get
+
+
+@pytest.fixture
+def webhook(tmp_path):
+    """A running webhook stub; yields (url, alerts file)."""
+    from pipeline.webhook import make_server
+
+    out = tmp_path / "alerts.jsonl"
+    srv = make_server(out, port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}/", out
+    srv.shutdown()

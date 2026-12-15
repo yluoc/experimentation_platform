@@ -1,0 +1,2 @@
+# data/runs/datasets/kafka-sql/hillstrom/results vs data/runs/datasets/direct-sql/hillstrom/results (as of 2026-11-16): MATCH
+180 rows x 41 columns; 2085/2085 float values bit-identical; largest relative float difference 0.00e+00

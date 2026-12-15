@@ -1,4 +1,4 @@
-"""End to end on simulator output: simulator -> Parquet (sink writer) -> Spark -> stats.
+"""End to end on simulator output: simulator -> Parquet (sink writer) -> SQL engine -> stats.
 
 Point estimates must be close to the simulator's ground truth: every raw and
 CUPED relative effect within 5 standard errors of the true effect (a gross
@@ -15,6 +15,7 @@ import uuid
 import pytest
 
 from analysis import __main__ as cli
+from analysis import store
 from simulator import __main__ as sim_cli
 
 CONFIG = """
@@ -103,7 +104,7 @@ def compare_rows(results: list[dict], gt: dict) -> list[dict]:
 
 
 @pytest.fixture(scope="module")
-def run(spark, tmp_path_factory):
+def run(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("e2e")
     (tmp / "c.toml").write_text(CONFIG)
     out = tmp / "run"
@@ -121,17 +122,10 @@ def run(spark, tmp_path_factory):
             "--out",
             str(out / "results"),
             "--no-postgres",
-            "--shuffle-partitions",
-            "4",
         ]
     )
     summary = cli.run(args)
-    rows = [
-        r.asDict()
-        for r in spark.read.parquet(
-            str(out / "results" / "date=2026-03-08" / "results.parquet")
-        ).collect()
-    ]
+    rows = store.read_rows(out / "results" / "date=2026-03-08" / "results.parquet")
     gt = json.loads((out / "ground_truth.json").read_text())
     return summary, rows, gt
 

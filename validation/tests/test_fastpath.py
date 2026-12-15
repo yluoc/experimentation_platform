@@ -1,19 +1,20 @@
-"""The numpy fast path computes the same sufficient statistics as the Spark job.
+"""The numpy fast path computes the same sufficient statistics as the SQL engine.
 
 The simulator writes Parquet with the sink's own writer (duplicates, late
-events beyond the 48h window and cross-variant units all injected); Spark
-reads that tree. The fast path gets the same simulator run in memory and
-applies the sink's late rule and the dedupe itself. Every row must match:
-counts exactly, sums to float rounding.
+events beyond the 48h window and cross-variant units all injected); the SQL
+engine (analysis.sqlengine) reads that tree. The fast path gets the same
+simulator run in memory and applies the sink's late rule and the dedupe
+itself. Every row the SQL engine emits must match (it emits only the metrics
+each experiment needs, D76; the fast path emits all): counts exactly, sums to
+float rounding. Results must match within the D74 tiers.
 """
 
 import datetime as dt
-import math
 
 import pytest
 
+from analysis import parity, sqlengine
 from analysis import spec as spec_mod
-from analysis.jobs import suffstats as spark_ss
 from analysis.results import analyze_all
 from simulator import __main__ as sim_cli
 from simulator import config as config_mod
@@ -48,7 +49,7 @@ RUN_DATE = dt.date(2026, 3, 7)  # start is 06:00, so the last day is partial
 
 
 @pytest.fixture(scope="module")
-def both(spark, tmp_path_factory):
+def both(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("fast")
     (tmp / "c.toml").write_text(CONFIG)
     out = tmp / "run"
@@ -56,21 +57,31 @@ def both(spark, tmp_path_factory):
         sim_cli.main(["--config", str(tmp / "c.toml"), "--mode", "parquet", "--out", str(out)]) == 0
     )
     specs = spec_mod.load(out / "experiments.json")
-    spark_rows = spark_ss.compute(spark, out / "data", specs, RUN_DATE).rows
+    sql = sqlengine.compute(out / "data", specs, RUN_DATE)
     res = simulate(config_mod.load(tmp / "c.toml"), tmp / "work")
     ex, met = fastpath.events_from_sim(res)
     fast_rows = fastpath.suffstats(specs, ex, met, RUN_DATE)
-    return specs, spark_rows, fast_rows, res.ground_truth, (ex, met)
+    return specs, sql, fast_rows, res.ground_truth, (ex, met)
+
+
+def key(r: dict) -> tuple:
+    return r["experiment_id"], r["variant"], r["metric"], r["as_of_date"]
 
 
 def test_same_rows(both):
-    _, spark_rows, fast_rows, gt, _ = both
+    _, sql, fast_rows, gt, _ = both
     # The faults the test relies on did happen.
     d = gt["delivery"]
     assert d["metrics.v1"]["duplicates"] > 0 and d["metrics.v1"]["late_beyond_window"] > 0
     assert sum(e["cross_variant_units"] for e in gt["experiments"]) > 0
-    assert len(spark_rows) == len(fast_rows) > 0
-    diff = compare_rows(spark_rows, fast_rows)
+    keys = {(r["experiment_id"], r["variant"], r["metric"], r["as_of_date"]) for r in sql.suffstats}
+    fast = [
+        r
+        for r in fast_rows
+        if (r["experiment_id"], r["variant"], r["metric"], r["as_of_date"]) in keys
+    ]
+    assert len(sql.suffstats) == len(fast) > 0
+    diff = compare_rows(sql.suffstats, fast)
     assert diff.missing == [] and diff.count_mismatches == []
     assert diff.max_rel_diff < 1e-12, diff.worst
     assert any(r["n_multi_variant"] > 0 for r in fast_rows)
@@ -78,16 +89,9 @@ def test_same_rows(both):
 
 
 def test_same_results(both):
-    specs, spark_rows, fast_rows, _, _ = both
-    a, b = analyze_all(specs, spark_rows), analyze_all(specs, fast_rows)
-    assert len(a) == len(b)
-    for x, y in zip(a, b, strict=True):
-        for k, v in x.items():
-            w = y[k]
-            if isinstance(v, float) and isinstance(w, float):
-                assert math.isclose(v, w, rel_tol=1e-9, abs_tol=1e-12), (k, x, y)
-            else:
-                assert v == w, (k, v, w)
+    specs, sql, fast_rows, _, _ = both
+    d = parity.compare(analyze_all(specs, fast_rows), sql.results)
+    assert d.rows > 0 and d.ok, parity.report_lines("fast path", "results", d)
 
 
 def test_last_only_matches_full(both):

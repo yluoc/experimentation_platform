@@ -1,0 +1,77 @@
+# produced by: make demo (real datasets; images already built)
+# date: 2026-12-14T03:47:18Z  commit: 67bd937 (working tree differs only in docs/ and CLAUDE.md)
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24  ram: 15 GB
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Docker version 29.1.3, build f52814d
+
+$ make demo
+deploy/demo.sh
+
+== build images
+
+== start Postgres + Redpanda
+
+== reset demo state
+created exposures.v1 (6 partitions)
+created metrics.v1 (6 partitions)
+created deadletter.v1 (1 partitions)
+migrate: applying 0001_init
+migrate: applying 0002_results
+migrate: applying 0003_orchestration
+migrate: applying 0004_guardrails
+migrate: applying 0005_imported
+
+== start services
+
+== adapt the real datasets, replay -> Kafka
+hillstrom: 64000 units, {'exposures.v1': 64000, 'metrics.v1': 74550} -> /data/runs/demo/datasets/hillstrom (0.6 s)
+cookie_cats: 90189 units, {'exposures.v1': 90189, 'metrics.v1': 844774} -> /data/runs/demo/datasets/cookie_cats (2.6 s)
+criteo_uplift: 698231 units, {'exposures.v1': 698231, 'metrics.v1': 35013} -> /data/runs/demo/datasets/criteo_uplift-s0.05 (16.6 s)
+{"mode":"kafka","input":"/data/runs/demo/datasets/cookie_cats//events.tsv","events":{"exposures.v1":90189,"metrics.v1":844774},"resumed_from_line":0,"seconds":1.275382498,"events_per_second":733084.3895585589}
+{"mode":"kafka","input":"/data/runs/demo/datasets/criteo_uplift-s0.05//events.tsv","events":{"exposures.v1":698231,"metrics.v1":35013},"resumed_from_line":0,"seconds":0.958366772,"events_per_second":765097.4777326692}
+{"mode":"kafka","input":"/data/runs/demo/datasets/hillstrom//events.tsv","events":{"exposures.v1":64000,"metrics.v1":74550},"resumed_from_line":0,"seconds":0.192510839,"events_per_second":719699.7359717496}
+demo-pipeline datasets: 24 s
+
+== sink: wait until every record is in Parquet
+  sink lag: uncommitted
+  sink lag: uncommitted
+  sink lag: uncommitted
+  sink lag: uncommitted
+  sink lag: uncommitted
+  sink lag: uncommitted
+  abp_sink_rows_written_total 1806757
+  abp_sink_files_written_total 4172
+
+== register, Dagster job
+registered 3 imported experiment(s): cookie_cats, criteo_uplift, hillstrom
+backfill 2026-11-22..2026-11-22: 1 partition(s)
+Setting default log level to "WARN".
+2026-11-22: ok in 89.5 s, 6 assets, 10 checks, failed: {'unit_metrics.volume': 'warn'}
+backfill done in 91.1 s: 1/1 succeeded
+  experiment   |  metric   | basis | lift_pct |    ci_95_pct    |    p     |  srm_p   |  trust  
+---------------+-----------+-------+----------+-----------------+----------+----------+---------
+ hillstrom     | spend     | cuped |   117.27 | [54.06, 180.49] |  1.3e-07 |  9.0e-01 | trusted
+ hillstrom     | spend     | cuped |    64.54 | [14.65, 114.43] |  1.2e-03 |  9.0e-01 | trusted
+ cookie_cats   | active_d7 | raw   |    -4.31 | [-6.92, -1.70]  |  1.6e-03 |  8.6e-03 | trusted
+ criteo_uplift | visit     | raw   |    23.74 | [19.78, 27.69]  |  4.4e-45 |  3.6e-01 | trusted
+(4 rows)
+
+demo-pipeline datasets-analyze: 93 s
+
+== make demo: 217 s
+  build images                          3 s
+  start Postgres + Redpanda             4 s
+  reset demo state                      6 s
+  start services                        2 s
+  adapt the real datasets, replay -> Kafka   26 s
+  sink: wait until every record is in Parquet   81 s
+  register, Dagster job                95 s
+
+Dashboard:     http://localhost:8091/   (three imported real experiments)
+  hillstrom      e-mail campaign, 3 arms        -> both e-mails raise spend, visits, conversion
+  cookie_cats    first gate at level 30 vs 40   -> gate_40 lowers day-7 retention; SRM p ~0.009
+  criteo_uplift  ads vs a 15% holdout (5% sample) -> more visits and conversions
+Dagster UI:    http://localhost:3000/   (the run is under Runs)
+Admin API:     http://localhost:8090/experiments
+Stop with:     make demo-down
+
+exit 0; wall 218 s

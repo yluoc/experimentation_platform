@@ -1,7 +1,7 @@
 """The validation experiments (docs/VALIDATION.md, DESIGN.md §11).
 
 Every simulated experiment is one call of :func:`validation.sim.run`, which
-uses the simulator's generative model, the numpy twin of the Spark job and the
+uses the simulator's generative model, the numpy twin of the SQL engine's suffstats and the
 production stats code. A *cell* is a batch of runs with one configuration;
 run ``i`` of a cell uses seed ``cell.seed0 + i``, so every number is
 reproducible and independent of how runs are spread over processes.

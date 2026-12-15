@@ -1,0 +1,18 @@
+# produced by: git show 67bd937:uv.lock vs the phase 14 uv.lock (package count and lines); git diff --stat
+# date: 2026-12-14T08:04:29Z
+
+$ git show 67bd937:uv.lock | grep -c '^name = '
+101
+$ grep -c '^name = ' uv.lock
+43
+$ wc -l (before, after)
+3707
+1876
+
+$ git diff --stat 67bd937 -- uv.lock pyproject.toml
+ pyproject.toml |   18 +-
+ uv.lock        | 1869 +-------------------------------------------------------
+ 2 files changed, 29 insertions(+), 1858 deletions(-)
+
+$ removed packages
+alembic annotated-types antlr4-python3-runtime anyio backoff click coloredlogs dagster dagster-graphql dagster-pipes dagster-shared dagster-webserver docstring-parser filelock fsspec gql graphene graphql-core graphql-relay grpcio grpcio-health-checking h11 httptools humanfriendly jinja2 mako markdown-it-py markupsafe mdurl multidict pathlib-abc platformdirs propcache psutil py4j pydantic pydantic-core pyreadline3 pyspark python-dotenv pytz pywin32 requests-toolbelt rich sqlalchemy starlette structlog tabulate tomli tomlkit toposort typing-inspection universal-pathlib uvicorn uvloop watchdog watchfiles websockets yarl 

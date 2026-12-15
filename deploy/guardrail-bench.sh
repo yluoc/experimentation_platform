@@ -58,7 +58,7 @@ fi
 
 DATABASE_URL=$DB bin/assignment-server -resync 5s >"$LOGS/assignment.log" 2>&1 &
 pids+=($!)
-uv run python -m orchestration.webhook --port 8765 --out "$LOGS/alerts.jsonl" >"$LOGS/webhook.log" 2>&1 &
+uv run python -m pipeline.webhook --port 8765 --out "$LOGS/alerts.jsonl" >"$LOGS/webhook.log" 2>&1 &
 pids+=($!)
 wait_http http://127.0.0.1:8090/healthz
 

@@ -187,7 +187,7 @@ def summary_md(out: Path) -> str:
     if e2e:
         row(
             "6",
-            "Kafka → sink → Spark vs fast path, same seed "
+            "Kafka → sink → SQL engine vs fast path, same seed "
             f"({e2e['suffstats']['rows']:,} suffstats rows)",
             f"counts identical; max relative difference: suffstats "
             f"{e2e['suffstats']['max_rel_diff']:.1e}, results {e2e['results']['max_rel_diff']:.1e}",

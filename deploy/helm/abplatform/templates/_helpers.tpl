@@ -1,6 +1,16 @@
-{{/* Image reference for one of the platform's images (assignment, sink, resultsapi, pipeline). */}}
+{{/* Image reference for one of the platform's images (assignment, sink, resultsapi, pipeline, airflow). */}}
 {{- define "abp.image" -}}
 {{ .root.Values.image.registry }}{{ .root.Values.image.prefix }}{{ .name }}:{{ .root.Values.image.tag }}
+{{- end }}
+
+{{- /* A pod-template annotation with the image ID passed by deploy/k3d-up.sh
+(image.ids.<name>). A rebuilt image keeps its tag (dev), so without this a
+helm upgrade would leave the old pods running the old image. Empty when no ID
+is set (CI and registries use a new tag per build). */ -}}
+{{- define "abp.imageIdAnnotation" -}}
+{{- with index (.root.Values.image.ids | default dict) .name }}
+abplatform.io/image-id: {{ . | quote }}
+{{- end }}
 {{- end }}
 
 {{- define "abp.labels" -}}
@@ -90,14 +100,67 @@ capabilities: { drop: [ALL] }
     limits: { cpu: 200m, memory: 128Mi }
 {{- end }}
 
-{{/* Environment of the pipeline image (Dagster): where the data is. */}}
-{{- define "abp.pipelineEnv" -}}
+{{/* Environment of every Airflow container: Airflow's settings (LocalExecutor,
+     metadata in its own database, shared secrets, logs on the data volume) and
+     the pipeline's ABP_* variables (pipeline/config.py). */}}
+{{- define "abp.airflowEnv" -}}
 {{ include "abp.dbEnv" . }}
-- { name: BROKERS, value: {{ include "abp.brokers" . | quote }} }
+- name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+  value: postgresql+psycopg2://{{ .Values.postgres.user }}:$(PGPASSWORD)@{{ include "abp.dbHost" . }}:5432/{{ .Values.airflow.database }}
+- { name: AIRFLOW_HOME, value: /tmp/airflow }   # airflow.cfg is written here; the image is read-only
+- { name: HOME, value: /tmp }
+- { name: AIRFLOW__CORE__DAGS_FOLDER, value: /opt/airflow/dags }
+- { name: AIRFLOW__CORE__EXECUTOR, value: LocalExecutor }
+- { name: AIRFLOW__CORE__PARALLELISM, value: {{ .Values.airflow.parallelism | quote }} }
+- { name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "False" }
+- { name: AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION, value: "True" }
+- name: AIRFLOW__CORE__EXECUTION_API_SERVER_URL
+  value: http://{{ .Release.Name }}-airflow-api:8080/execution/
+- { name: AIRFLOW__LOGGING__BASE_LOG_FOLDER, value: /data/airflow/logs }
+- { name: AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK, value: "True" }
+# Local cluster only: every UI user is an admin, no login (simple auth manager).
+- { name: AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS, value: "True" }
+- name: AIRFLOW__API_AUTH__JWT_SECRET
+  valueFrom: { secretKeyRef: { name: {{ .Release.Name }}-airflow, key: jwt-secret } }
+- name: AIRFLOW__API__SECRET_KEY
+  valueFrom: { secretKeyRef: { name: {{ .Release.Name }}-airflow, key: api-secret-key } }
 - { name: ABP_DATA_ROOT, value: /data/events }
 - { name: ABP_REGISTRY, value: postgres }
-- { name: ABP_RESULTS_ROOT, value: /data/runs/pipeline }
+# Not /data/runs/pipeline: that is the v1 (phase 7) pipeline output on an upgraded volume,
+# owned by uid 65532 and not group-writable.
+- { name: ABP_RESULTS_ROOT, value: /data/pipeline }
 - { name: ABP_ALERT_WEBHOOK, value: "" }
-- { name: DAGSTER_HOME, value: /data/dagster }
-- { name: HOME, value: /home/abp }
+- { name: ABP_PIPELINE_START, value: {{ .Values.airflow.pipelineStart | quote }} }
+- { name: ABP_SETTLE_SECONDS, value: {{ .Values.airflow.settleSeconds | quote }} }
+- { name: ABP_FRESHNESS_MAX_LAG_HOURS, value: {{ .Values.airflow.freshnessMaxLagHours | quote }} }
+- { name: ABP_DUCKDB_MEMORY_LIMIT, value: {{ .Values.airflow.duckdbMemoryLimit | quote }} }
+- { name: ABP_DUCKDB_TEMP, value: /data/airflow/duckdb-tmp }
+{{- end }}
+
+{{/* Airflow pods: the image's airflow user (uid 50000) with gid 0, as the official
+     image expects; fsGroup gives it the data volume's group (the sink's files are
+     0750/0640). */}}
+{{- define "abp.airflowPodSecurity" -}}
+runAsNonRoot: true
+runAsUser: 50000
+runAsGroup: 0
+fsGroup: 65532
+seccompProfile: { type: RuntimeDefault }
+{{- end }}
+
+{{/* Init container for Airflow pods: wait until the setup Job has run `airflow db migrate`. */}}
+{{- define "abp.waitForAirflowDb" -}}
+- name: wait-for-airflow-db
+  image: {{ include "abp.image" (dict "root" . "name" "airflow") }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  command: [airflow, db, check-migrations, --migration-wait-timeout, "900"]
+  env:
+    {{- include "abp.airflowEnv" . | nindent 4 }}
+  securityContext:
+    {{- include "abp.containerSecurity" . | nindent 4 }}
+  volumeMounts:
+    - { name: tmp, mountPath: /tmp }
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { cpu: 500m, memory: 512Mi }
 {{- end }}

@@ -1,8 +1,9 @@
 name: ci
 
-# Every push and PR: lint + unit tests (Go, Python, TypeScript), generated code
-# and golden vectors up to date, Helm chart lint, integration tests against
-# Postgres + Redpanda. PRs also run `buf breaking` against the base branch.
+# Every push and PR: lint + unit tests (Go, Python, TypeScript, and the Airflow DAG
+# import test in the Airflow image), generated code and golden vectors up to date,
+# Helm chart lint, integration tests against Postgres + Redpanda (including the
+# Airflow dag.test() tests). PRs also run `buf breaking` against the base branch.
 
 on:
   push:
@@ -37,13 +38,6 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
 
-      # PySpark 3.5 needs JDK 17: the runner's default JDK (23+) removed
-      # Subject.getSubject, which Hadoop calls when the SparkContext starts.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
       - uses: azure/setup-helm@v4
 
       - name: Install Go tools
@@ -60,7 +54,7 @@ jobs:
       - name: Golden vectors are reproducible
         run: make vectors-check
 
-      - name: Lint and unit tests (Go, Python, TypeScript)
+      - name: Lint and unit tests (Go, Python, TypeScript, Airflow DAG import)
         run: make lint test
 
       - name: Helm chart
@@ -101,11 +95,6 @@ jobs:
         with:
           enable-cache: true
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
       - name: Install Python deps
         run: uv sync --locked
 
@@ -117,6 +106,9 @@ jobs:
 
       - name: Integration tests (Postgres + Redpanda)
         run: make test-integration
+
+      - name: Airflow DAG tests with Postgres (dag.test(), late data, trigger rules)
+        run: make test-airflow
 
       - name: Stack logs on failure
         if: failure()

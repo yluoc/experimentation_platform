@@ -1,0 +1,2 @@
+# data/runs/datasets/kafka-sql/cookie_cats/results vs data/runs/datasets/direct-sql/cookie_cats/results (as of 2026-11-22): MATCH
+126 rows x 41 columns; 954/954 float values bit-identical; largest relative float difference 0.00e+00

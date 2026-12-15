@@ -1,0 +1,19 @@
+# produced by: make images; docker image ls
+# date: 2026-12-14T03:42:14Z  commit: 67bd937 (working tree differs only in docs/ and CLAUDE.md)
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24  ram: 15 GB
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; Docker version 29.1.3, build f52814d
+
+$ make images
+exit 0, 15 s (layer cache as left by earlier builds)
+
+$ docker image ls abplatform/*:dev
+abplatform/assignment:dev	31.8MB	c4ad99df8e19
+abplatform/pipeline:dev	2.1GB	5d001a6c4cf2
+abplatform/resultsapi:dev	27.3MB	5ff269daddc7
+abplatform/sink:dev	39.7MB	72234351538a
+
+$ docker image inspect -f {{.Size}} (bytes)
+abplatform/assignment:dev 7644642
+abplatform/sink:dev 9824479
+abplatform/resultsapi:dev 6381213
+abplatform/pipeline:dev 660711696

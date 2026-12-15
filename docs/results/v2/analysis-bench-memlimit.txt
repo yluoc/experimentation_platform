@@ -1,0 +1,18 @@
+# produced by: ABP_DUCKDB_MEMORY_LIMIT=2GB uv run python -m analysis.bench --runs 3 --engines sql --out docs/results/v2/analysis-bench-memlimit.txt --case criteo_uplift data/runs/datasets/direct/criteo_uplift/events data/datasets/criteo_uplift/registry.json 2026-11-16
+# with ABP_DUCKDB_MEMORY_LIMIT=2GB (DuckDB spills to its temp directory beyond the limit); default limit: analysis-bench.txt
+# date: 2026-12-14T04:27:03Z  commit: 67bd937-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24  ram: 15 GB
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; python 3.12.13; duckdb 2.0.1
+# each case: 3 runs per engine, a fresh `python -m analysis --no-postgres` process each;
+# wall = process start to exit; peak RSS = max over 50 ms samples of the process tree's RSS
+
+$ python -m analysis --engine sql --data data/runs/datasets/direct/criteo_uplift/events --registry data/datasets/criteo_uplift/registry.json --date 2026-11-16 --no-postgres --out <tmp>
+  run 1: wall    18.4 s  peak RSS   2.25 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-0ypo7ni8/date=2026-11-16 (engine sql: sql 16.3s, stats 0.02s)
+  run 2: wall    19.1 s  peak RSS   2.23 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-4j4or1qh/date=2026-11-16 (engine sql: sql 16.6s, stats 0.02s)
+  run 3: wall    19.1 s  peak RSS   2.22 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-kp4mdju6/date=2026-11-16 (engine sql: sql 16.9s, stats 0.02s)
+
+## summary (median wall of the runs; peak = largest peak RSS of the runs)
+
+case                   engine  median s   min s   max s  peak GiB
+criteo_uplift          sql         19.1    18.4    19.1      2.25
+

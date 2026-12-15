@@ -2,7 +2,7 @@
 
 Real path (``make validate-kafka``): simulator → Protobuf → Redpanda → sink →
 hourly Parquet (``deploy/simulate-e2e.sh``), then the analysis CLI's own
-``run()`` (Spark suffstats → stats → Parquet). Fast path: the same config and
+``run()`` (the SQL engine → Parquet). Fast path: the same config and
 seed simulated in memory (``simulator.simulate.simulate``), the sink's late
 rule and dedupe applied in numpy (:func:`validation.fastpath.events_from_sim`),
 :func:`validation.fastpath.suffstats`, then the same ``analysis.results``
@@ -10,7 +10,9 @@ code. The thousands of runs in §1–§5 use the fast path, so this is what ties
 them to the production pipeline.
 
 Pass criterion: identical row keys and integer/string/boolean columns, and
-every float within 1e-9 relative (only the summation order differs).
+every float within 1e-9 relative (only the summation order differs). The SQL
+engine emits suffstats only for the metrics each experiment needs (D76), so
+the fast path's suffstats are compared on the SQL engine's keys.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ from pathlib import Path
 
 from analysis import __main__ as analysis_cli
 from analysis import spec as spec_mod
+from analysis import store
 from analysis.results import analyze_all
 from simulator import config as config_mod
 from simulator.simulate import simulate
 from validation import fastpath
-from validation.compare import compare_rows
+from validation.compare import KEY, compare_rows
 
 TOLERANCE = 1e-9
 
@@ -66,12 +69,9 @@ def main(a) -> int:
         ]
     )  # fmt: skip
     summary = analysis_cli.run(args)
-    from analysis.jobs.spark import session
-
-    spark = session()
     d = res_dir / f"date={date.isoformat()}"
-    spark_ss = [r.asDict() for r in spark.read.parquet(str(d / "suffstats.parquet")).collect()]
-    spark_res = [r.asDict() for r in spark.read.parquet(str(d / "results.parquet")).collect()]
+    real_ss = store.read_rows(d / "suffstats.parquet")
+    real_res = store.read_rows(d / "results.parquet")
     t_real = time.monotonic() - t0
 
     # Fast path on the same config and seed.
@@ -81,15 +81,17 @@ def main(a) -> int:
     gt_fast = json.loads(json.dumps(sim.ground_truth, default=float))
     same_truth = {k: v for k, v in gt_kafka.items() if k != "output"} == gt_fast
     ex, met = fastpath.events_from_sim(sim)
-    fast_ss = fastpath.suffstats(specs, ex, met, date)
-    fast_res = analyze_all(specs, fast_ss)
+    fast_all = fastpath.suffstats(specs, ex, met, date)
+    fast_res = analyze_all(specs, fast_all)
+    real_keys = {tuple(r[k] for k in KEY) for r in real_ss}
+    fast_ss = [r for r in fast_all if tuple(r[k] for k in KEY) in real_keys]
     t_fast = time.monotonic() - t1
 
-    ds, dr = compare_rows(spark_ss, fast_ss), compare_rows(spark_res, fast_res)
+    ds, dr = compare_rows(real_ss, fast_ss), compare_rows(real_res, fast_res)
     ok = (
         same_truth
-        and len(spark_ss) == len(fast_ss)
-        and len(spark_res) == len(fast_res)
+        and len(real_ss) == len(fast_ss)
+        and len(real_res) == len(fast_res)
         and not ds.missing
         and not ds.count_mismatches
         and not dr.missing
@@ -105,7 +107,7 @@ def main(a) -> int:
         "as_of_date": date.isoformat(),
         "same_ground_truth_as_kafka_run": same_truth,
         "kafka_delivery": gt_kafka["delivery"],
-        "spark_summary": {k: summary[k] for k in ("exposures", "metrics", "spark_seconds")},
+        "sql_summary": {k: summary[k] for k in ("exposures", "metrics", "sql_seconds")},
         "suffstats": _diff_dict(ds),
         "results": _diff_dict(dr),
         "tolerance": TOLERANCE,
@@ -114,20 +116,20 @@ def main(a) -> int:
         "seconds": round(time.monotonic() - t0, 1),
     }
     (out / "e2e.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
-    (out / "e2e.txt").write_text(_table(spark_res, fast_res, date))
-    print(_table(spark_res, fast_res, date))
+    (out / "e2e.txt").write_text(_table(real_res, fast_res, date))
+    print(_table(real_res, fast_res, date))
     print(json.dumps({k: report[k] for k in ("ok", "suffstats", "results")}, indent=2, default=str))
     return 0 if ok else 1
 
 
-def _table(spark_res, fast_res, date) -> str:
+def _table(real_res, fast_res, date) -> str:
     """Last-day treatment rows side by side, the numbers a scorecard shows."""
     key = ("experiment_key", "variant", "metric")
     fast = {tuple(r[k] for k in key): r for r in fast_res if r["as_of_date"] == date}
     lines = [
-        f"as of {date}: Spark path (Kafka -> sink -> Parquet -> Spark) vs fast path (numpy)",
-        f"{'metric':<20} {'n (spark/fast)':>16} {'rel lift spark':>15} {'rel lift fast':>15} "
-        f"{'p spark':>10} {'p fast':>10} {'CUPED spark':>12} {'CUPED fast':>12}",
+        f"as of {date}: real path (Kafka -> sink -> Parquet -> SQL engine) vs fast path (numpy)",
+        f"{'metric':<20} {'n (real/fast)':>16} {'rel lift real':>15} {'rel lift fast':>15} "
+        f"{'p real':>10} {'p fast':>10} {'CUPED real':>12} {'CUPED fast':>12}",
     ]
 
     def f(x, pct=True):
@@ -135,7 +137,7 @@ def _table(spark_res, fast_res, date) -> str:
             return "—"
         return f"{100 * x:+.4f}%" if pct else f"{x:.6f}"
 
-    for r in sorted(spark_res, key=lambda r: r["metric"]):
+    for r in sorted(real_res, key=lambda r: r["metric"]):
         if r["as_of_date"] != date or r["is_control"]:
             continue
         g = fast[tuple(r[k] for k in key)]

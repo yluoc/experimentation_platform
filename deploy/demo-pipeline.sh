@@ -6,24 +6,25 @@
 #                               found under $ABP_RAW_DIR (Criteo sampled to
 #                               $CRITEO_SAMPLE) and replay it into Redpanda in
 #                               event-time order (bin/replay -mode kafka)
-#   demo-pipeline.sh datasets-analyze
-#                               register them as imported experiments, run the
-#                               Dagster job over the registry in Postgres for
-#                               the last day ($DATASETS_LAST) and print results
+#   demo-pipeline.sh datasets-register
+#                               register them as imported experiments
+#   demo-pipeline.sh print-results
+#                               print the primary-metric results as of
+#                               $DATASETS_LAST (demo.sh runs the Airflow DAG
+#                               between the two)
 #
-# Environment: ABP_DATABASE_URL, BROKERS, RUN (run dir), EVENTS (the sink's
-# Parquet root), DAGSTER_HOME, ABP_RAW_DIR, CRITEO_SAMPLE, DATASETS_LAST.
+# Environment: ABP_DATABASE_URL, BROKERS, RUN (run dir), ABP_RAW_DIR,
+# CRITEO_SAMPLE, DATASETS_LAST.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 RUN=${RUN:-/data/runs/demo}
-EVENTS=${EVENTS:-/data/events}
 BROKERS=${BROKERS:-redpanda:9092}
 
 CRITEO_SAMPLE=${CRITEO_SAMPLE:-0.05}
 DATASETS_LAST=${DATASETS_LAST:-2026-11-22}  # Cookie Cats' last day; the others stop earlier
 
-step=${1:?usage: demo-pipeline.sh datasets|datasets-analyze}
+step=${1:?usage: demo-pipeline.sh datasets|datasets-register|print-results}
 
 # The results table: the decision-basis estimate (CUPED where available) of
 # each experiment's primary metric, as the dashboard shows it.
@@ -44,13 +45,6 @@ print_results() { # print_results AS_OF
     ORDER BY experiment_id, variant"
 }
 
-run_dagster() { # run_dagster DAY
-  mkdir -p "$DAGSTER_HOME"
-  cp deploy/dagster.yaml "$DAGSTER_HOME/dagster.yaml"
-  export ABP_ALERT_WEBHOOK=${ABP_ALERT_WEBHOOK:-}
-  python -m orchestration backfill --start "$1" --end "$1" --no-cascade 2>&1 \
-    | grep -v -E 'BetaWarning|return fn|WARN |setLogLevel'
-}
 t0=$(date +%s)
 case "$step" in
 datasets)
@@ -69,16 +63,13 @@ datasets)
   (( ${#names[@]} > 0 )) || { echo "no dataset under $ABP_RAW_DIR: run make datasets" >&2; exit 1; }
   printf '%s\n' "${names[@]}" >"$RUN/names"
   ;;
-datasets-analyze)
+datasets-register)
   : "${ABP_DATABASE_URL:?set ABP_DATABASE_URL}"
   mapfile -t keys < <(sed 's/-s[0-9.]*$//' "$RUN/names")
   python -m datasets register --db "$ABP_DATABASE_URL" "${keys[@]}"
-  export ABP_DATA_ROOT=$EVENTS ABP_REGISTRY=postgres ABP_RESULTS_ROOT=$RUN/pipeline
-  # Enrollment in the imported tests ends on day 7 while outcomes run to day
-  # 21, so the newest exposure hour is 14 days before the last run day; the
-  # sink is known to be caught up (demo.sh waited for committed lag 0). D67.
-  export ABP_FRESHNESS_MAX_LAG_HOURS=${ABP_FRESHNESS_MAX_LAG_HOURS:-360}
-  run_dagster "$DATASETS_LAST"
+  ;;
+print-results)
+  : "${ABP_DATABASE_URL:?set ABP_DATABASE_URL}"
   print_results "$DATASETS_LAST"
   ;;
 *)

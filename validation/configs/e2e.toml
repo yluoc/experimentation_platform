@@ -1,4 +1,4 @@
-# Validation §6: one experiment through simulator -> Kafka -> sink -> Spark -> stats,
+# Validation §6: one experiment through simulator -> Kafka -> sink -> SQL engine -> stats,
 # compared with the in-memory fast path on the same seed (python -m validation e2e).
 # All delivery faults are on, so dedupe, the late window and multi-variant
 # exclusion are exercised on both paths.

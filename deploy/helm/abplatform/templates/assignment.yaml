@@ -27,6 +27,7 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8090"
         prometheus.io/path: /metrics
+        {{- include "abp.imageIdAnnotation" (dict "root" . "name" "assignment") | nindent 8 }}
     spec:
       securityContext: {{- include "abp.podSecurity" . | nindent 8 }}
       initContainers:

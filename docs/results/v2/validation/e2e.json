@@ -1,0 +1,69 @@
+{
+  "ok": true,
+  "command": "make validate-kafka",
+  "config": "validation/configs/e2e.toml",
+  "seed": 20261205,
+  "as_of_date": "2026-11-29",
+  "same_ground_truth_as_kafka_run": true,
+  "kafka_delivery": {
+    "exposures.v1": {
+      "duplicates": 310,
+      "events": 29921,
+      "late_beyond_window": 138,
+      "late_delayed": 291,
+      "lost_in_outage": 0
+    },
+    "metrics.v1": {
+      "duplicates": 12548,
+      "events": 1257361,
+      "late_beyond_window": 6190,
+      "late_delayed": 12402,
+      "lost_in_outage": 0
+    }
+  },
+  "sql_summary": {
+    "exposures": {
+      "rows_read": 29783,
+      "duplicates_removed": 304
+    },
+    "metrics": {
+      "rows_read": 1251171,
+      "duplicates_removed": 12417
+    },
+    "sql_seconds": 2.15
+  },
+  "suffstats": {
+    "rows": 196,
+    "missing_keys": 0,
+    "exact_column_mismatches": 0,
+    "floats_compared": 980,
+    "max_rel_diff": 8.338552446584875e-15,
+    "max_abs_diff": 0.0010986328125,
+    "worst": [
+      "(100, 'treatment', 'latency_ms', datetime.date(2026, 11, 21))",
+      "sum_y",
+      "11168875.9",
+      "11168875.899999907"
+    ],
+    "first_mismatches": []
+  },
+  "results": {
+    "rows": 196,
+    "missing_keys": 0,
+    "exact_column_mismatches": 0,
+    "floats_compared": 2716,
+    "max_rel_diff": 2.881020859456257e-11,
+    "max_abs_diff": 9.379164112033322e-12,
+    "worst": [
+      "(100, 'treatment', 'latency_per_session', datetime.date(2026, 11, 28))",
+      "abs_effect",
+      "-0.03551454812054544",
+      "-0.03551454811952226"
+    ],
+    "first_mismatches": []
+  },
+  "tolerance": 1e-09,
+  "seconds_real_path_analysis": 3.1,
+  "seconds_fast_path": 1.7,
+  "seconds": 4.7
+}

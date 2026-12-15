@@ -1,8 +1,9 @@
-"""Sufficient statistics in numpy: the same numbers as the Spark job, without Spark.
+"""Sufficient statistics in numpy: the same numbers as the SQL engine, without Parquet.
 
 The validation suite needs thousands of simulated experiments, so it cannot
-push each one through Kafka and Spark. This module computes exactly what
-``analysis.jobs.suffstats.compute`` computes (same rows, same semantics), from
+push each one through Kafka and the SQL engine. This module computes what
+``analysis.sqlengine`` computes (same rows, same semantics; it also emits the
+metrics no experiment needs, which the SQL engine skips, D76), from
 event arrays held in memory:
 
 1. exposures: per (experiment, unit) the first exposure ``t0`` in
@@ -13,9 +14,9 @@ event arrays held in memory:
 3. the pre-period covariate over ``[start − pre_days, start)`` and ``has_pre``;
 4. per (experiment, variant, as-of day) over the units not excluded on that
    day: ``n``, ``n_no_pre``, ``n_multi_variant`` and the ``sum_*`` columns of
-   ``SUFFSTATS_SCHEMA``.
+   the suffstats rows (``analysis/sql/04_suffstats.sql``).
 
-Only the summation order differs from Spark, so the sums agree to float
+Only the summation order differs from the SQL engine, so the sums agree to float
 rounding (≈1e-15 relative). ``validation/tests/test_fastpath.py`` checks that
 on Parquet written by the sink's writer, and ``python -m validation e2e``
 checks it on a run through Kafka and the sink (docs/VALIDATION.md §6).
@@ -171,7 +172,7 @@ def _experiment(s: ExperimentSpec, dates: list[dt.date], ex: Exposures, met: Met
         }
         for i, as_of in enumerate(dates):
             if n[i] == 0 and n_excl[i] == 0:
-                continue  # Spark produces no row for an empty (variant, day)
+                continue  # the SQL engine produces no row for an empty (variant, day)
             base = {
                 "experiment_id": s.experiment_id,
                 "variant": key,
@@ -206,7 +207,7 @@ def events_from_sim(res) -> tuple[Exposures, Metrics]:
 
     Applies the sink's late rule (``ingest − ts > lateness`` goes to ``late/``,
     which analysis never reads) and then removes duplicate ``event_id``s, as
-    ``analysis.jobs.suffstats.dedupe`` does. Copies of one event carry the
+    ``analysis/sql/01_events.sql`` does. Copies of one event carry the
     same payload, so which copy is kept does not matter here.
     """
     lateness = int(res.cfg.lateness_hours * 3600 * 1_000_000)

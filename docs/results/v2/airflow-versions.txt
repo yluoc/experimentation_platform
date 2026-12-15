@@ -1,0 +1,18 @@
+# Library versions: Airflow image vs uv.lock (D75). Produced by:
+#   docker run --rm --entrypoint python abplatform/airflow:dev -c '<print versions>'; grep uv.lock
+# date: 2026-12-14T05:38:11Z
+## abplatform/airflow:dev
+python 3.12.16
+apache-airflow 3.4.1
+duckdb 2.0.1
+numpy 2.5.5
+scipy 1.18.1
+xxhash 4.1.0
+pytest 9.2.0
+## uv.lock (analysis environment)
+duckdb 2.0.1
+numpy 2.5.5
+scipy 1.18.1
+xxhash 4.1.0
+pytest 9.2.0
+python 3.12.13

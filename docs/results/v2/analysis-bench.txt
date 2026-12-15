@@ -1,0 +1,63 @@
+# produced by: make bench-analysis
+# date: 2026-12-14T04:14:57Z  commit: 67bd937-dirty
+# cpu: AMD Ryzen 9 7845HX with Radeon Graphics  logical cpus: 24  ram: 15 GB
+# os: Linux 6.6.87.2-microsoft-standard-WSL2; python 3.12.13; duckdb 2.0.1
+# each case: 3 runs per engine, a fresh `python -m analysis --no-postgres` process each;
+# wall = process start to exit; peak RSS = max over 50 ms samples of the process tree's RSS
+
+$ python -m analysis --engine spark --data data/runs/datasets/direct/hillstrom/events --registry data/datasets/hillstrom/registry.json --date 2026-11-16 --no-postgres --out <tmp>
+  run 1: wall    19.0 s  peak RSS   4.05 GiB  | analysis 2026-11-16: 1 experiments, 630 suffstats rows, 180 results rows -> /tmp/abp-bench-ioy37rgn/date=2026-11-16 (spark 14.9s, stats 0.06s)
+  run 2: wall    18.5 s  peak RSS   4.03 GiB  | analysis 2026-11-16: 1 experiments, 630 suffstats rows, 180 results rows -> /tmp/abp-bench-tv6_26a3/date=2026-11-16 (spark 14.6s, stats 0.05s)
+  run 3: wall    18.5 s  peak RSS   3.85 GiB  | analysis 2026-11-16: 1 experiments, 630 suffstats rows, 180 results rows -> /tmp/abp-bench-pq22p779/date=2026-11-16 (spark 14.8s, stats 0.05s)
+
+$ python -m analysis --engine sql --data data/runs/datasets/direct/hillstrom/events --registry data/datasets/hillstrom/registry.json --date 2026-11-16 --no-postgres --out <tmp>
+  run 1: wall     1.9 s  peak RSS   0.52 GiB  | analysis 2026-11-16: 1 experiments, 180 suffstats rows, 180 results rows -> /tmp/abp-bench-aw7uua_u/date=2026-11-16 (engine sql: sql 0.7s, stats 0.06s)
+  run 2: wall     1.9 s  peak RSS   0.52 GiB  | analysis 2026-11-16: 1 experiments, 180 suffstats rows, 180 results rows -> /tmp/abp-bench-mazuy93e/date=2026-11-16 (engine sql: sql 0.7s, stats 0.06s)
+  run 3: wall     1.8 s  peak RSS   0.53 GiB  | analysis 2026-11-16: 1 experiments, 180 suffstats rows, 180 results rows -> /tmp/abp-bench-mjg8wcbl/date=2026-11-16 (engine sql: sql 0.7s, stats 0.06s)
+
+$ python -m analysis --engine spark --data data/runs/datasets/direct/cookie_cats/events --registry data/datasets/cookie_cats/registry.json --date 2026-11-22 --no-postgres --out <tmp>
+  run 1: wall    20.9 s  peak RSS   4.50 GiB  | analysis 2026-11-22: 1 experiments, 588 suffstats rows, 126 results rows -> /tmp/abp-bench-dyuzh_go/date=2026-11-22 (spark 16.9s, stats 0.02s)
+  run 2: wall    21.6 s  peak RSS   4.03 GiB  | analysis 2026-11-22: 1 experiments, 588 suffstats rows, 126 results rows -> /tmp/abp-bench-ktc9x_oh/date=2026-11-22 (spark 17.6s, stats 0.02s)
+  run 3: wall    20.7 s  peak RSS   4.21 GiB  | analysis 2026-11-22: 1 experiments, 588 suffstats rows, 126 results rows -> /tmp/abp-bench-jwbs3vww/date=2026-11-22 (spark 16.8s, stats 0.02s)
+
+$ python -m analysis --engine sql --data data/runs/datasets/direct/cookie_cats/events --registry data/datasets/cookie_cats/registry.json --date 2026-11-22 --no-postgres --out <tmp>
+  run 1: wall     2.9 s  peak RSS   1.29 GiB  | analysis 2026-11-22: 1 experiments, 126 suffstats rows, 126 results rows -> /tmp/abp-bench-gkkinrd3/date=2026-11-22 (engine sql: sql 1.8s, stats 0.03s)
+  run 2: wall     2.8 s  peak RSS   1.34 GiB  | analysis 2026-11-22: 1 experiments, 126 suffstats rows, 126 results rows -> /tmp/abp-bench-uhlcd0ax/date=2026-11-22 (engine sql: sql 1.7s, stats 0.03s)
+  run 3: wall     2.8 s  peak RSS   1.30 GiB  | analysis 2026-11-22: 1 experiments, 126 suffstats rows, 126 results rows -> /tmp/abp-bench-s19ko_rt/date=2026-11-22 (engine sql: sql 1.7s, stats 0.02s)
+
+$ python -m analysis --engine spark --data data/runs/datasets/direct/criteo_uplift-s0.05/events --registry data/datasets/criteo_uplift-s0.05/registry.json --date 2026-11-16 --no-postgres --out <tmp>
+  run 1: wall    25.6 s  peak RSS   6.03 GiB  | analysis 2026-11-16: 1 experiments, 420 suffstats rows, 90 results rows -> /tmp/abp-bench-_c6k8sbt/date=2026-11-16 (spark 21.4s, stats 0.02s)
+  run 2: wall    24.9 s  peak RSS   6.05 GiB  | analysis 2026-11-16: 1 experiments, 420 suffstats rows, 90 results rows -> /tmp/abp-bench-i19jql8j/date=2026-11-16 (spark 20.9s, stats 0.02s)
+  run 3: wall    24.7 s  peak RSS   6.02 GiB  | analysis 2026-11-16: 1 experiments, 420 suffstats rows, 90 results rows -> /tmp/abp-bench-rpni3gk3/date=2026-11-16 (spark 20.5s, stats 0.02s)
+
+$ python -m analysis --engine sql --data data/runs/datasets/direct/criteo_uplift-s0.05/events --registry data/datasets/criteo_uplift-s0.05/registry.json --date 2026-11-16 --no-postgres --out <tmp>
+  run 1: wall     2.3 s  peak RSS   0.89 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-sfyo9kul/date=2026-11-16 (engine sql: sql 1.4s, stats 0.02s)
+  run 2: wall     2.3 s  peak RSS   0.93 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-_18s4qnq/date=2026-11-16 (engine sql: sql 1.3s, stats 0.02s)
+  run 3: wall     2.3 s  peak RSS   0.93 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-snj2um82/date=2026-11-16 (engine sql: sql 1.4s, stats 0.02s)
+
+$ ABP_SPARK_DRIVER_MEMORY=8g python -m analysis --engine spark --data data/runs/datasets/direct/criteo_uplift/events --registry data/datasets/criteo_uplift/registry.json --date 2026-11-16 --no-postgres --shuffle-partitions 64 --out <tmp>
+  run 1: wall   155.4 s  peak RSS  10.26 GiB  | analysis 2026-11-16: 1 experiments, 420 suffstats rows, 90 results rows -> /tmp/abp-bench-yvlsgzo0/date=2026-11-16 (spark 150.0s, stats 0.04s)
+  run 2: wall   157.8 s  peak RSS  10.47 GiB  | analysis 2026-11-16: 1 experiments, 420 suffstats rows, 90 results rows -> /tmp/abp-bench-8trv6ulk/date=2026-11-16 (spark 152.0s, stats 0.02s)
+  run 3: wall   151.5 s  peak RSS  10.37 GiB  | analysis 2026-11-16: 1 experiments, 420 suffstats rows, 90 results rows -> /tmp/abp-bench-9ztbu3uu/date=2026-11-16 (spark 145.7s, stats 0.02s)
+
+$ python -m analysis --engine sql --data data/runs/datasets/direct/criteo_uplift/events --registry data/datasets/criteo_uplift/registry.json --date 2026-11-16 --no-postgres --out <tmp>
+  run 1: wall     8.6 s  peak RSS   7.69 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-qtd_dkvy/date=2026-11-16 (engine sql: sql 6.6s, stats 0.02s)
+  run 2: wall     6.7 s  peak RSS   7.68 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-ws1_cvrt/date=2026-11-16 (engine sql: sql 5.1s, stats 0.02s)
+  run 3: wall     6.7 s  peak RSS   7.68 GiB  | analysis 2026-11-16: 1 experiments, 90 suffstats rows, 90 results rows -> /tmp/abp-bench-qyt8idas/date=2026-11-16 (engine sql: sql 5.0s, stats 0.02s)
+
+## summary (median wall of the runs; peak = largest peak RSS of the runs)
+
+case                   engine  median s   min s   max s  peak GiB
+hillstrom              spark       18.5    18.5    19.0      4.05
+hillstrom              sql          1.9     1.8     1.9      0.53
+cookie_cats            spark       20.9    20.7    21.6      4.50
+cookie_cats            sql          2.8     2.8     2.9      1.34
+criteo_uplift-s0.05    spark       24.9    24.7    25.6      6.05
+criteo_uplift-s0.05    sql          2.3     2.3     2.3      0.93
+criteo_uplift          spark      155.4   151.5   157.8     10.47
+criteo_uplift          sql          6.7     6.7     8.6      7.69
+
+hillstrom: SQL median is 9.9x faster than Spark
+cookie_cats: SQL median is 7.5x faster than Spark
+criteo_uplift-s0.05: SQL median is 10.9x faster than Spark
+criteo_uplift: SQL median is 23.1x faster than Spark

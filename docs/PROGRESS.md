@@ -674,11 +674,247 @@ The phase sections above describe the project as it was at the end of each phase
 - **Kept:** the simulator and `make validate` / `validate-nightly`, `make guardrail-bench` / `guardrail-demo`, every test that uses generated data, and the phase 2–6 results files as records.
 - **`make dashboard-e2e`** runs on the `make demo` database (`E2E_DATABASE_URL`, default `abp_demo`).
 
+## Phase 12–18 (v2): planned
+
+The project is re-scoped to v2: DuckDB SQL replaces PySpark, Airflow replaces Dagster, PySpark/JRE/Dagster leave the stack, and CUPED/mSPRT become "advanced" columns. The full plan, with each phase's definition of done, is in [PLAN_V2.md](PLAN_V2.md); the decisions are D70–D75. Nothing below is built yet. The "before" numbers measured at HEAD `67bd937` are in `results/v2/before/`.
+
+| Phase | What | Status |
+|---|---|---|
+| 12 | SQL analysis engine (DuckDB) and parity with the reference library and Spark | **done** (below) |
+| 13 | Airflow replaces Dagster (`pipeline/` + `airflow/dags/`, `pipeline_runs` table) | **done** (below) |
+| 14 | Remove PySpark and Dagster; images, compose, Helm, CI; before/after numbers | **done** (below) |
+| 15 | Results schema, API and dashboard for v2 (metric direction, provenance, Advanced section) | planned |
+| 16 | Observability on k3d: Prometheus, Grafana, alert rules, runbooks | planned |
+| 17 | Go module path fix and the pricing integration kit | planned |
+| 18 | README, docs and resume bullets with re-measured numbers | planned |
+
+Items moved here from "Notes for later", because a v2 phase resolves them:
+- **Phase 17:** rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10).
+- **Phase 15:** metric direction in the data model (phase 6 known issue, D43); the scorecard will colour by direction, not by sign. Screenshot 07 predates the wider CI-chart label column; phase 15 regenerates the screenshots with `make dashboard-e2e`.
+- **Phase 12:** the full-Criteo Spark runtime (214 s, phase 11 known issue) has no raw output file; `make bench-analysis` measures it.
+- **Phase 14:** the PySpark jar CVEs (D51) and the 1.96 GB `pipeline` image (phase 7 known issues) go away with PySpark; measured before and after.
+
+The open questions found while planning were decided on 2026-12-13; see [PLAN_V2.md](PLAN_V2.md#open-questions-decided-2026-12-13).
+
+## Phase 12 (v2): SQL analysis engine (done)
+
+### What's done
+- **`analysis/sql/`**: one file per stage, each with a header saying what it reads and writes.
+  - `00_inputs`: parameter tables, loaded from the registry and `analysis/metrics.py`.
+  - `01_events`: reads the Parquet, prunes `date=` partitions, never reads `late/` or `*.tmp`, dedupes by `event_id`.
+  - `02_exposure_table`: first exposure, variant, first conflicting exposure, entry and exit days.
+  - `03_unit_metrics`: per-unit cumulative metrics on change days only, and pre-period covariates (D76).
+  - `04_suffstats`: the same columns as the Spark job's `to_rows()`, for the metrics each experiment needs.
+  - `05_scorecard`: means, effects, SEs, Welch df, statistics and the SRM χ².
+- **`analysis/sqlengine.py`** runs the stages with bound parameters and a file list (D77). Python then applies:
+  - scipy's distribution functions (p-values, CI quantiles, the SRM survival function);
+  - CUPED, mSPRT, BH and guardrails from `analysis/stats` on the SQL sums (D71).
+
+  It writes `date=D/{suffstats,results}.parquet` and `summary.json` with the same paths and swap as the Spark path. The output rows have exactly `RESULT_COLUMNS`, so `analysis.store` loads them unchanged.
+- **Switches:**
+  - `python -m analysis --engine spark|sql` (default `spark` until phase 14);
+  - `ENGINE=sql` for `make datasets-check` and `make datasets-kafka`, which then write to `docs/results/v2/datasets/` and keep the Spark reports.
+- **New make targets:** `parity-report` and `bench-analysis`.
+- **Other changes:**
+  - `analysis/store.py` no longer imports PySpark at module level.
+  - `datasets check/compare/summary` read results with DuckDB.
+- **Dependency:** `duckdb==2.0.1` in the main dependencies (in the v2 stack, CLAUDE.md).
+- **Decisions:** D76 (change-day rows, compensated and ordered sums, needed metrics only), D77 (how the engine runs).
+
+### Measured
+- **Parity with Spark** ([results/v2/parity.txt](results/v2/parity.txt)): 8 cases, all within the D74 tiers.
+  - The cases: the hand dataset (two dates), simulator output with faults and with a 72 h outage, three dataset fixtures, and empty input.
+  - The largest difference is 1.7e-12 relative (sim, `variance_reduction`); sums are within 2.2e-15.
+  - The tiny, Cookie Cats and Criteo cases are bit-identical.
+- **Real data vs the pandas reference** ([results/v2/datasets/check_*.txt](results/v2/datasets/)): 187/187 fields with the SQL engine. That is Hillstrom 88/88, Cookie Cats 33/33, Criteo 5% 33/33 and full Criteo 33/33, the same as Spark.
+- **Kafka vs direct with the SQL engine** ([kafka_vs_direct_*.txt](results/v2/datasets/)): bit-identical, 3,744/3,744 floats on three datasets.
+- **Runtime** ([results/v2/analysis-bench.txt](results/v2/analysis-bench.txt); median of 3 fresh processes, peak RSS of the process tree):
+
+  | Data | Spark | SQL | Speed-up |
+  |---|---|---|---|
+  | Hillstrom | 18.5 s, 4.05 GiB | 1.9 s, 0.53 GiB | 9.9× |
+  | Cookie Cats | 20.9 s, 4.50 GiB | 2.8 s, 1.34 GiB | 7.5× |
+  | Criteo 5% | 24.9 s, 6.05 GiB | 2.3 s, 0.93 GiB | 10.9× |
+  | Criteo full (14.68M events) | 155.4 s, 10.47 GiB (8 GB driver) | 6.7 s, 7.69 GiB | 23.1× |
+
+  With `ABP_DUCKDB_MEMORY_LIMIT=2GB`, full Criteo takes 19.1 s at a 2.25 GiB peak; DuckDB spills to disk ([analysis-bench-memlimit.txt](results/v2/analysis-bench-memlimit.txt)).
+- **`make test`:** 229 s (213 s before phase 12; the parity suite runs Spark).
+
+### Tests (all pass)
+- `analysis/tests/test_sql_stages.py` (7 tests): each stage on hand-written Parquet with hand-computed answers. The scorecard is checked against `scipy.stats.ttest_ind_from_stats` and `analysis.stats.ratio`.
+- `analysis/tests/test_sql_parity.py` (9 tests): both engines on the cases above, plus a determinism test (1, 3 and all threads, repeated runs, identical rows).
+- `analysis/tests/test_jobs.py`: its hand-computed assertions now run on both engines (14 tests).
+- `make lint test`: Go ok, Python 192 passed / 9 skipped, Vitest 40 passed.
+
+### How to run
+```bash
+make test                                         # includes stage, parity and determinism tests
+make parity-report                                # -> docs/results/v2/parity.txt
+ENGINE=sql make datasets-check                    # add NAMES="... criteo_uplift" for the full dataset
+make up && ENGINE=sql make datasets-kafka         # wipes the local topics, like validate-kafka
+make bench-analysis                               # ~20 min; needs the Spark direct trees of make datasets-check
+uv run python -m analysis --engine sql --data <data> --registry <experiments.json> --date <D> --out <dir> --no-postgres
+```
+
+### Known issues / left
+- **Not yet the default.** The CLI's default and the Dagster job are still Spark; phase 13 builds Airflow on the SQL engine, and phase 14 removes Spark.
+- **Stage tables.** The SQL `unit_metrics` stage has a different shape from Spark's grid (change days, not one row per day). Phase 13 must persist that shape if it stores stages (D76).
+- **Fewer suffstats rows.** The SQL engine's `suffstats.parquet` holds only the metrics each experiment needs (D76). Nothing reads the others.
+- **Memory.** The SQL engine uses up to DuckDB's default limit (80% of RAM). Pods need `ABP_DUCKDB_MEMORY_LIMIT` (phase 14).
+- **Benchmark vintage.** The benchmark ran before the SRM sum was made order-deterministic. That change touches one tiny table per run, and the SQL timings were not re-measured after it.
+- **Same machine.** The benchmark was run with Postgres and Redpanda idle in Docker on the same machine.
+
+## Phase 13 (v2): Airflow replaces Dagster (done)
+
+### What's done
+- **`pipeline/`**: the pipeline steps as plain functions with no Airflow imports (D72). Each takes a run date and a `Config` (`pipeline/config.py`, from `ABP_*` variables) and is idempotent.
+  - Steps in `pipeline/steps.py`: `begin`, the raw checks (`raw_check`: freshness, schema, volume, duplicates), `exposure_table`, `unit_metrics`, `suffstats`, `results`, `load`, `srm_checks`, `guardrail_checks`, `finish`.
+  - Each analysis step runs one SQL stage in its own DuckDB session and hands its tables on as Parquet (`stages/`). The output is byte-identical to `python -m analysis --engine sql`.
+  - Moved from `orchestration/` with `git mv`: `quality`, `trust`, `fingerprint`, `registry`, `alerts`, `webhook`. The quality checks are now DuckDB, not Spark. `orchestration/` (Dagster) imports them from `pipeline/` until phase 14 removes it.
+  - `pipeline/runs.py`: the `pipeline_runs` table (migration `0006_pipeline_runs.sql`; Helm `migrations.latest` updated). Each run records its input fingerprint, engine, start and finish times, status, trigger, read range, input files and bytes, and per-check results. Stale-date detection reads it.
+  - `pipeline/dagrun.py`: run-date semantics, re-run requests and failure alerts. CLI: `python -m pipeline run|stale|last-analysed|compare`.
+- **`airflow/dags/`** (Airflow 3.4.1):
+  - `abplatform_daily`: one task per step, daily at 02:00 UTC, `catchup=True`, `max_active_runs=1`, first and last day from `ABP_PIPELINE_START`/`ABP_PIPELINE_END`.
+    - **Which day a run analyses:** the run that fires at D+1 02:00 UTC (run_after = logical date) analyses the closed UTC day D. Late-data re-runs carry `conf["run_date"]`.
+    - **Blocking checks:** freshness and schema fail their task, and nothing downstream runs.
+    - **Warning checks:** volume, duplicates, SRM and guardrails run after `load` and are red when they fail. `finish` runs with `trigger_rule=all_done` and keeps the run (and the results) successful. SRM always sets `results.trust_status`.
+  - `abplatform_late_data`: every 30 minutes. It compares each analysed day's input fingerprint with `pipeline_runs`, then triggers `abplatform_daily` for every changed day and every later analysed day. The triggered runs have no logical date, `conf.run_date`, and run id `late__D__<fingerprint>`, so each change is re-run once (D78).
+  - **Alerts:** the phase 5 webhook payloads. Check alerts come from the check steps. A task failure callback sends "abplatform_daily failed for D" for unexpected errors; a failed check has already alerted.
+- **Image and compose** (D75): `deploy/docker/airflow.Dockerfile` is built `FROM apache/airflow:3.4.1-python3.12`, plus duckdb, xxhash and pytest under Airflow's constraints, the repo's packages, and the `emit`/`assign` binaries.
+  - The compose `airflow` service runs `airflow standalone` with the LocalExecutor on :8080, its metadata in its own Postgres database (`airflow`, created on first start).
+  - Redpanda Console moved to :8081.
+- **Make targets:**
+  - `airflow`;
+  - `backfill START= END=`: `airflow backfill create --reprocess-behavior completed`, cascading to the newest analysed day unless `NO_CASCADE=1` (`deploy/airflow-backfill.sh`);
+  - `pipeline-demo`: restored with `simulator/configs/pipeline.toml`;
+  - `test-airflow`, now part of `make test`.
+
+  The Dagster backfill is now `make dagster-backfill`.
+- **`make demo`** registers the datasets and runs `abplatform_daily` for 2026-11-22 through Airflow instead of Dagster (`deploy/demo.sh`); the Airflow container joins the sink's group to read its output.
+- **Other fixes and ports:**
+  - Loads and the SRM trust update take a Postgres advisory lock (`analysis.store.RESULTS_LOCK`), because Airflow runs backfill runs next to scheduled ones (D78).
+  - The simulator's schema-drift file is written with DuckDB instead of Spark.
+- **Decisions:** D78. D75 now records the library versions in the image.
+
+### Measured
+- **`make pipeline-demo`** ([v2/airflow-pipeline/](results/v2/airflow-pipeline/); 432 s in all, including simulation):
+  - **Runs:** 14 days analysed by the real scheduler, plus 2 late-data re-runs and 1 repeat backfill: 17 runs, every one successful with all 13 tasks. 15.2–24.5 s per run (`backfill-*.json`). Days 1–11 took 188.3 s; v1 Dagster/Spark took 216.8 s for the same days ([phase5-pipeline](results/phase5-pipeline/)).
+  - **Late data:** delivery is split at 2026-11-27 02:00. After the rest arrives, exactly 11-25 and 11-26 are stale. One run of the late-data DAG re-runs both, then catchup runs 11-27..11-29. Afterwards nothing is stale.
+  - **DAG vs CLI on day 14:** `suffstats.parquet` and `results.parquet` are byte-identical to `python -m analysis --engine sql` on the full data, and `summary.json` differs only in timings.
+  - **Re-run:** `make backfill` of 11-29 again gives the same `results.parquet` sha256 and the same Postgres rows apart from `computed_at` (md5 over all other columns).
+  - **Alerts:** 17 guardrail warnings (`home_feed` both arms in every run, `checkout_button` in 4), the same failing set as phase 5. No raw check failed.
+- **`make demo`:** 152 s on the real datasets, with the Airflow run for 2026-11-22 taking 20.4 s and the same results as before. Its volume warning on 11-22 is also in the v1 demo. Not saved as a results file: phase 14 re-measures the demo ("after" numbers).
+- **Library versions:** the image's duckdb, numpy, scipy, xxhash and pytest equal `uv.lock` ([v2/airflow-versions.txt](results/v2/airflow-versions.txt)).
+- **`make lint test`:** 305 s; Go ok, Python 203 passed / 13 skipped, Vitest 40 passed, Airflow image 8 passed. `make test-integration` (Postgres + Redpanda): Python 216 passed.
+
+### Mapping: Dagster → Airflow → covering test
+
+| Dagster (v1) | Airflow (v2) | Covered by |
+|---|---|---|
+| Daily UTC partitions; schedule at 02:00 for the closed day | `CronTriggerTimetable("0 2 * * *", UTC)`; logical date D+1 02:00 analyses D; `catchup=True` | `test_dags.py::test_daily_schedule`, `test_dagrun.py`, `make pipeline-demo` |
+| Assets `exposure_table → unit_metrics → suffstats → experiment_results → srm/guardrail_checks` | One task per `pipeline/steps.py` function, same order | `test_dags.py::test_daily_tasks_and_dependencies`, `test_steps.py::test_date_equals_cli_and_rerun_is_identical` |
+| In-process executor, one run at a time | `max_active_runs=1`, LocalExecutor; advisory lock for backfill runs alongside | `test_steps.py::test_concurrent_loads_of_the_same_rows` |
+| Blocking asset checks (freshness, schema) | The check task raises; downstream `upstream_failed` | `test_integration.py::test_trigger_rules_and_alerts[drift]`, `test_steps.py::test_blocking_check_stops_downstream`, `::test_freshness_blocks_the_last_day` |
+| WARN checks (volume, duplicates, SRM, guardrails) | Tasks after `load`; `finish` on `all_done`; SRM sets `trust_status` | `test_integration.py::test_trigger_rules_and_alerts[srm]`, `test_steps.py::test_warning_checks_do_not_block`, `::test_srm_marks_results_untrusted` |
+| `inputs.json` fingerprint + `late_data_sensor` (settle, run key) | `pipeline_runs` + `abplatform_late_data` → `TriggerDagRunOperator` (run id per fingerprint, `skip_when_already_exists`) | `test_integration.py::test_daily_then_late_data`, `test_runs.py::test_late_events_rerun_requests`, `::test_stale_compares_latest_finished_run_and_waits_to_settle`, `test_dags.py::test_late_data_dag` |
+| `make backfill` with cascade | `make backfill` over `airflow backfill create`, same cascade | `make pipeline-demo` (backfill-1, backfill-3) |
+| Re-run is row-identical | Byte-identical files; rows identical apart from `computed_at` | `test_steps.py::test_rerun_rows_identical_but_computed_at`, `make pipeline-demo` |
+| `alert_on_run_failure` + check alerts | Failure callback (unexpected errors only) + check steps | `test_integration.py::test_unexpected_error_alerts_from_the_failure_callback`, `test_dagrun.py::test_failure_alert_only_for_unexpected_errors` |
+| Dagster metadata (durations, row counts) | `pipeline_runs` rows, `summary.json`, task logs | `test_steps.py::test_srm_trust_status_and_runs_in_postgres` |
+
+### Not ported exactly
+- **`dag.test()` cannot run queued runs.** The integration test runs the late-data DAG, checks the runs it queued (conf, run id, run_after), then executes each with `dag.test(run_conf=...)`. The real scheduler path is covered by `make pipeline-demo`.
+- **Backfill runs ignore `max_active_runs`.** A backfill run and a scheduled catchup run can run at once (seen in the demo for the first day). Both write identical rows, and the advisory lock serialises the writes.
+- **No asset view.** Airflow shows task runs, not per-partition materialisations and metadata plots; `pipeline_runs` is the queryable record.
+- **Warning tasks show as failed (red)** in the UI while the run is successful.
+- **Runs started by `dag.test()`** are recorded with trigger `manual`.
+- **Checks are per check, not per asset.** Each raw check is one task covering both topics, where Dagster attached the checks to the asset that first read each topic.
+
+### Tests (all pass)
+- **`pipeline/tests/`** (no Airflow):
+  - `test_steps.py` (9): CLI equality and re-run identity, a date before any experiment, blocking and freshness stops, warnings don't block, SRM untrusted (files and Postgres), rows identical apart from `computed_at`, concurrent loads.
+  - `test_runs.py`: stale detection, settle, late-event re-run requests against Postgres.
+  - `test_dagrun.py`: run-date semantics, bounds, trigger names, failure alerts.
+  - Moved: `test_quality.py` and `test_units.py`.
+- **`airflow/tests/`** (in the image, `make test-airflow`):
+  - DagBag imports, task graph, trigger rules, callbacks, schedule (the first run's logical date is not before the start date), late-data DAG.
+  - With Postgres: the two-date + late-file integration test, the SRM and drift trigger-rule cases, and the failure callback.
+- **`orchestration/tests/`** still pass against the moved modules. The sensor tests moved to `test_sensors.py`.
+
+### How to run
+```bash
+make up
+make test-airflow                         # DAG + integration tests in the Airflow image
+make pipeline-demo                        # ~7 min -> docs/results/v2/airflow-pipeline/ (refuses if data/runs/airflow-pipeline exists)
+make airflow                              # UI on http://localhost:8080 over ABP_AIRFLOW_* (defaults: the pipeline-demo run)
+make backfill START=2026-11-25 END=2026-11-25   # re-runs 11-25 and every later analysed day (NO_CASCADE=1: only 11-25)
+docker compose -f deploy/docker-compose.yml exec airflow python -m pipeline stale
+make demo                                 # the real datasets through Kafka + Airflow
+```
+
+### Known issues / left
+- **Helm**, the Airflow image in `make images`/`make scan`, and DESIGN §13 / README: done in phase 14.
+- **First-day bug found by the demo:** with a 26 h data interval, the logical date of the first scheduled run fell before the DAG's start date, and Airflow marked it successful with no tasks. The schedule now has no data interval, and `deploy/airflow_runs.py` fails a run with zero tasks (D78).
+
+## Phase 14 (v2): PySpark, the JRE and Dagster removed (done)
+
+### What's done
+- **SQL is the only engine (D79).** Removed: `--engine` and `--shuffle-partitions` (`python -m analysis` runs the SQL engine), `analysis/jobs/`, the Spark half of `analysis/store.py` (`store.read_rows` reads result files with DuckDB), and the Spark-vs-SQL parity tests.
+  - **Golden files:** before the deletion, the v1 engine wrote its rows for the seven parity cases to `testdata/golden/analysis/*.json.gz`. `analysis/tests/test_sql_golden.py` pins the SQL engine to them under the D74 tiers, and `make parity-report` writes [v2/parity-golden.txt](results/v2/parity-golden.txt).
+  - `analysis/stats` stays the reference library with its tests.
+- **Dagster removed:** `orchestration/`, `deploy/dagster.yaml`, the compose `dagster` service, and the Makefile's Dagster targets. `pyproject.toml` lost dagster, dagster-webserver and pyspark; `uv.lock` went from 101 packages to 43.
+- **Updated callers:**
+  - `validation/`: §6 and `test_fastpath.py` compare the fast path with the SQL engine; the fast rows are filtered to the metrics the engine emits.
+  - `datasets/` and the `deploy/*.sh` scripts: no `ENGINE` switch; outputs go to `docs/results/v2/datasets`.
+  - `conftest.py` (no `spark` fixture), `.gitignore`, `bench-analysis` (SQL only, `v2/analysis-bench-sql.txt`).
+- **Images.**
+  - `pipeline` has no JRE (997 MB, 0 findings).
+  - `airflow` is built on the official slim image plus psycopg2 and asyncpg (1.85 GB).
+  - `make images` and `make scan` cover all five images. Trivy gates OS packages and libraries everywhere, and one accepted finding is in `.trivyignore` (D51).
+- **Helm.**
+  - `templates/airflow.yaml`: scheduler, API server and DAG processor; LocalExecutor; metadata in database `airflow` on the chart's Postgres. Probes, requests and limits, non-root, read-only root fs, the shared volume, and a generated Secret.
+  - The setup Job runs topics, then platform migrations, then creates and migrates the Airflow database.
+  - `deploy/k3d-up.sh` puts each image's ID in the pod templates, so a rebuilt `:dev` image rolls its pods.
+  - `deploy/k3d-airflow-check.sh` checks the DAG imports and triggers a run inside the scheduler pod.
+- **CI.** No setup-java. `make test-airflow` (the DAG import test) runs in the integration job. `images.yml` builds and scans five images with `vuln-type: os,library`, drops the free-disk and report-only steps, and the k3d smoke job runs the Airflow check.
+- **Docs:** DESIGN §13 rewritten for Airflow. README, CLAUDE.md, VALIDATION §6, DATASET_RESULTS and RESUME_BULLETS describe the current system and label v1-measured numbers. Decisions: D79, plus updates to D46, D51 and D75.
+
+### Measured ([v2/before-after.md](results/v2/before-after.md), raw files in `results/v2/after/`)
+- **`pipeline` image:** 2.1 GB → **997 MB** (content 660.7 → 240.9 MB). Library findings 83 → **0**, now gated. A `--no-cache` v1 rebuild on the same day: 2.24 GB, 0 OS findings.
+- **New `airflow` image:** 1.85 GB, 0 gated findings, 1 accepted. On the full base it would be 3.56 GB with 7 HIGH ([after/airflow-base.txt](results/v2/after/airflow-base.txt)).
+- **`make demo`:** 218 s → **147 s**. The analysis step (register + run) went 95 s → 28 s, and the printed results are identical.
+- **`make test`:** 213 s → **129 s**, now including the Airflow image tests. Python 183 passed / 11 skipped in 65 s (was 169 / 9 in 174 s).
+- **Validation §6 on the SQL engine:** max relative difference 8.3e-15 (suffstats) and 2.9e-11 (results) ([v2/validation/](results/v2/validation/)).
+- **k3d:** `make chart-check` and `make k3d-up` pass (70 s as an upgrade), and the triggered `abplatform_daily` run succeeds ([v2/k3d.txt](results/v2/k3d.txt)).
+- **`make bench-analysis` (SQL only):** full Criteo 8.9 s median, 7.68 GiB ([v2/analysis-bench-sql.txt](results/v2/analysis-bench-sql.txt)). Phase 12 measured 6.7 s with the same engine code; today's run had the demo stack running beside it.
+- **CI:** the last v1 durations are in [v2/before/ci.txt](results/v2/before/ci.txt): `ci.yml` 14 min 12 s, `images.yml` 10 min 59 s. The "after" run needs a push.
+
+### Tests (all pass)
+- `make lint`; `make test` (Go, Python 183 passed / 11 skipped, Vitest 40, Airflow image 9 passed); `make test-integration` (Go, Python 194 passed).
+- `analysis/tests/test_sql_golden.py` (9): the seven golden cases, empty input, determinism.
+- `airflow/tests/test_dags.py::test_postgres_metadata_drivers`: new, after k3d found the slim image without `asyncpg`.
+
+### How to run
+```bash
+make lint test test-integration          # needs `make up` for the integration tests
+make parity-report                       # SQL engine vs golden files -> docs/results/v2/parity-golden.txt
+make images scan                         # five images; Trivy gates OS packages and libraries
+make demo                                # real datasets through Kafka + Airflow (make datasets first)
+make validate-kafka VAL_OUT=docs/results/v2/validation
+make chart-check k3d-up && deploy/k3d-airflow-check.sh
+bash docs/results/v2/after/measure_after.sh   # re-measure make test and make demo
+```
+
+### Known issues / left
+- **The k3d volume still holds v1 output** (`/data/dagster`, `/data/runs/pipeline`, owned by uid 65532). Airflow writes to `/data/pipeline`. A fresh cluster doesn't have the old directories.
+- **The golden files are frozen v1 output.** An intended change to the SQL output means editing them deliberately (D79).
+- **One accepted Trivy finding** in the `airflow` image (CVE-2025-47273, D51).
+- **CI hasn't run on this tree:** nothing is committed or pushed.
+- **Remaining `spark|dagster|jre|jdk` hits** outside DECISIONS, PROGRESS, PLAN_V2, AI_USAGE and earlier results are v1 labels next to v1-measured numbers (README, DESIGN, VALIDATION, DATASET_RESULTS, RESUME_BULLETS, CLAUDE.md). Code, configs, scripts and workflows have none.
+
 ## Notes for later
 - Freshness uses the newest hour partition (D36); a sink watermark ("hour H complete") is still not implemented.
-- Rename module paths `abplatform/...` to `github.com/yluoc/experimentation_platform/...` (D10).
 - The Playwright smoke test could run in CI against `make demo`'s stack.
 - An outcome-dependent SRM example (`drop_mode = "light_users"` on one experiment) would show a biased "win" behind the banner; per-experiment `drop_mode` is not supported yet (only the rate).
 - Model an enrollment end date per experiment, so the freshness check can expect no new exposures after it (replaces the dataset demo's `ABP_FRESHNESS_MAX_LAG_HOURS`, D67).
 - Derive the mSPRT prior scale τ from something other than the pre-period mean when there is none (e.g. the first look's control mean), so imported experiments get always-valid p-values.
-- The simulator screenshots 01–07 predate the wider CI-chart label column; `make dashboard-e2e` regenerates them.

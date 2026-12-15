@@ -1,4 +1,4 @@
-"""Sufficient statistics -> results rows (pure Python; no Spark).
+"""Sufficient statistics -> results rows (pure Python; no SQL engine needed).
 
 One row per (experiment, variant, metric, as_of_date). Control rows carry the
 control's own n and means; effect columns are null there.

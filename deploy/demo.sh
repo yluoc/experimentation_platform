@@ -3,22 +3,26 @@
 #
 #  1. build the images (deploy/docker/), start Postgres + Redpanda
 #  2. reset: a fresh database $ABP_DEMO_DB, fresh topics and sink output
-#  3. migrate, start assignment service, sink, results API (+ dashboard), Dagster
+#  3. migrate, start assignment service, sink, results API (+ dashboard) and
+#     Airflow (its metadata in database airflow_demo)
 #  4. adapt the three real datasets downloaded by `make datasets` (data/raw/,
 #     mounted read-only; Criteo sampled to 5%) and replay them into Kafka in
 #     event-time order
 #  5. wait until the sink has written and committed every record
-#  6. register them as imported experiments, run the Dagster job and print
-#     the primary-metric results
+#  6. register them as imported experiments, run abplatform_daily for the last
+#     day with `airflow backfill create` and print the primary-metric results
 #  7. print the URLs
-# Needs Docker (with compose v2), bash and curl, and `make datasets` first
-# (it needs uv and Kaggle credentials). The simulator is not part of the demo
+# Needs Docker (with compose v2), bash, curl and uv, and `make datasets` first
+# (it needs Kaggle credentials). The simulator is not part of the demo
 # (D68); it drives `make validate` and the guardrail benches.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DB=${ABP_DEMO_DB:-abp_demo}
 export ABP_DEMO_DB=$DB
+META=airflow_demo
+LAST=2026-11-22  # Cookie Cats' last day; the others stop earlier
+export AIRFLOW_UID=${AIRFLOW_UID:-$(id -u)}
 found=$(find data/raw -mindepth 2 -maxdepth 2 -name '*.csv' 2>/dev/null | wc -l)
 if (( found == 0 )); then
   echo "make demo uses the real datasets, and data/raw/ has none." >&2
@@ -52,16 +56,26 @@ phase "start Postgres + Redpanda"
 
 phase "reset demo state"
 # Stop the app containers, then drop everything the last demo left behind.
-"${COMPOSE[@]}" --profile app rm -sf assignment sink resultsapi dagster >/dev/null
+"${COMPOSE[@]}" --profile app rm -sf assignment sink resultsapi airflow >/dev/null
 docker volume rm -f abplatform_demodata >/dev/null
 "${COMPOSE[@]}" exec -T postgres psql -U abp -d postgres -X -q -v ON_ERROR_STOP=1 \
-  -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
+  -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB" \
+  -c "DROP DATABASE IF EXISTS $META WITH (FORCE)"
 RPK="${COMPOSE[*]} exec -T redpanda rpk" deploy/topics.sh --reset
 rpk group delete "$GROUP" >/dev/null 2>&1 || true
 PSQL="${COMPOSE[*]} exec -T postgres psql -U abp -d $DB" deploy/migrate.sh
 
 phase "start services"
-"${COMPOSE[@]}" --profile app up -d assignment sink resultsapi dagster
+"${COMPOSE[@]}" --profile app up -d assignment sink resultsapi
+# Airflow over the sink's Parquet (the demodata volume) and the registry in
+# Postgres, for the one day the demo analyses. Enrollment in the imported tests
+# ends on day 7 while outcomes run to day 21, so the newest exposure hour is 14
+# days before the run day; freshness allows that (D67).
+mkdir -p data/runs/demo
+ABP_AIRFLOW_DB=$DB ABP_AIRFLOW_META_DB=$META ABP_AIRFLOW_DATA_ROOT=/data/events \
+ABP_AIRFLOW_REGISTRY=postgres ABP_AIRFLOW_RESULTS_ROOT=data/runs/demo/pipeline \
+ABP_AIRFLOW_FRESHNESS_MAX_LAG_HOURS=360 ABP_AIRFLOW_START=$LAST ABP_AIRFLOW_END=$LAST \
+  "${COMPOSE[@]}" --profile app up -d --wait airflow
 wait_http http://localhost:8090/healthz "assignment service"
 wait_http http://localhost:8091/api/healthz "results API"
 wait_http http://localhost:9102/metrics "sink"
@@ -94,8 +108,10 @@ done
 curl -s http://localhost:9102/metrics | grep -E '^abp_sink_(rows|files)_written_total' |
   awk '{split($1, a, "{"); s[a[1]] += $2} END {for (k in s) printf "  %s %d\n", k, s[k]}'
 
-phase "register, Dagster job"
-"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh datasets-analyze
+phase "register, Airflow run for $LAST"
+"${COMPOSE[@]}" run --rm -T pipeline deploy/demo-pipeline.sh datasets-register
+NO_CASCADE=1 deploy/airflow-backfill.sh "$LAST" "$LAST"
+"${COMPOSE[@]}" run --rm -T -e DATASETS_LAST="$LAST" pipeline deploy/demo-pipeline.sh print-results
 
 phase done
 echo
@@ -107,7 +123,7 @@ Dashboard:     http://localhost:8091/   (three imported real experiments)
   hillstrom      e-mail campaign, 3 arms        -> both e-mails raise spend, visits, conversion
   cookie_cats    first gate at level 30 vs 40   -> gate_40 lowers day-7 retention; SRM p ~0.009
   criteo_uplift  ads vs a 15% holdout (5% sample) -> more visits and conversions
-Dagster UI:    http://localhost:3000/   (the run is under Runs)
+Airflow UI:    http://localhost:8080/   (DAG abplatform_daily, the run for $LAST)
 Admin API:     http://localhost:8090/experiments
 Stop with:     make demo-down
 EOF

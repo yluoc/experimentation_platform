@@ -5,7 +5,7 @@
 #
 #   NAMES    adapted run names (default: hillstrom cookie_cats criteo_uplift-s0.05)
 #   REPLAY_FLAGS  e.g. "-speedup 2000" or "-rate 50000" (default: unlimited)
-#   OUT      report directory (default docs/results/datasets)
+#   OUT      report directory (default docs/results/v2/datasets)
 #   WORK     scratch root (default data/runs/datasets/kafka)
 #   DIRECT   direct-mode root (default data/runs/datasets/direct)
 #   SKIP_ANALYSIS=1  replay and sink only (make datasets-replay-bench)
@@ -22,7 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NAMES=${NAMES:-hillstrom cookie_cats criteo_uplift-s0.05}
-OUT=${OUT:-docs/results/datasets}
+OUT=${OUT:-docs/results/v2/datasets}
 WORK=${WORK:-data/runs/datasets/kafka}
 DIRECT=${DIRECT:-data/runs/datasets/direct}
 BROKERS=${BROKERS:-localhost:19092}

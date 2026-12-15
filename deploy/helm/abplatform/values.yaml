@@ -6,12 +6,14 @@ image:
   registry: ""            # e.g. ghcr.io/yluoc/
   prefix: abplatform/     # with a registry, e.g. "abplatform-"
   tag: dev
+  # name -> image ID; set by deploy/k3d-up.sh so pods roll when a :dev image is rebuilt
+  ids: {}
   pullPolicy: IfNotPresent
 
 # Newest file in assignment/migrations (without .sql). Services wait for it in
 # an init container; `make chart-check` fails if it is out of date.
 migrations:
-  latest: 0005_imported
+  latest: 0006_pipeline_runs
 
 postgres:
   image: postgres:16.16
@@ -54,13 +56,31 @@ resultsapi:
     className: traefik    # k3d's bundled ingress controller
     host: ""              # any host
 
-dagster:
-  daemon: true            # schedule + late-data sensor
-  resources:
-    requests: { cpu: 250m, memory: 1Gi }
-    limits: { cpu: "2", memory: 6Gi }   # Spark local mode, driver heap up to 4 GiB
+airflow:
+  # LocalExecutor: tasks run as subprocesses of the scheduler pod, so it gets the
+  # memory for the analysis (DuckDB is capped by duckdbMemoryLimit, D77).
+  database: airflow       # Airflow's metadata, on the chart's Postgres
+  parallelism: 4          # task slots of the LocalExecutor
+  duckdbMemoryLimit: 1GB
+  # First analysed day of abplatform_daily (UTC); the DAGs start paused.
+  pipelineStart: "2026-11-16"
+  settleSeconds: 300
+  freshnessMaxLagHours: 3
+  scheduler:
+    resources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { cpu: "2", memory: 3Gi }
+  apiServer:
+    resources:
+      requests: { cpu: 100m, memory: 512Mi }
+      limits: { cpu: "1", memory: 1536Mi }
+  dagProcessor:
+    resources:
+      requests: { cpu: 100m, memory: 384Mi }
+      limits: { cpu: 500m, memory: 1Gi }
 
-# Shared ReadWriteOnce volume: the sink's Parquet (/data/events), the Dagster
-# instance (/data/dagster) and Dagster's results (/data/runs). Single node only.
+# Shared ReadWriteOnce volume: the sink's Parquet (/data/events), the pipeline's
+# outputs (/data/pipeline) and Airflow's task logs (/data/airflow/logs).
+# Single node only.
 data:
   storage: 10Gi

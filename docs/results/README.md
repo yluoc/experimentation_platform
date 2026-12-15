@@ -21,3 +21,16 @@ Raw output of every command whose numbers are quoted in the docs. Each file star
 | `datasets/realchecks.json` | `make datasets-realchecks` (placebo A/A, semi-synthetic, delta vs bootstrap) | DATASET_RESULTS §5–7, README (Real datasets), DECISIONS D66 |
 | `datasets/summary.txt` | `python -m datasets summary` (results and SRM p from the runs of `make datasets-check`) | DATASET_RESULTS §2–4, README (Real datasets) |
 | `datasets/demo.txt` | `make demo` (real datasets, the default) | PROGRESS phase 11 |
+| `v2/before/{images,trivy,make-test,demo}.txt` | `bash docs/results/v2/before/measure_before.sh` (v1 "before" numbers for v2, at `67bd937`) | PLAN_V2 (Measure before you remove) |
+| `v2/parity.txt` | `make parity-report` (SQL engine vs Spark, per-column max difference) | PROGRESS phase 12, DECISIONS D74/D76 |
+| `v2/analysis-bench.txt`, `v2/analysis-bench-memlimit.txt` | `make bench-analysis`; the second with `ABP_DUCKDB_MEMORY_LIMIT=2GB` (command in its header) | PROGRESS phase 12, PLAN_V2, DECISIONS D77 |
+| `v2/datasets/check_*.txt`, `v2/datasets/kafka_vs_direct_*.txt` | `ENGINE=sql make datasets-check` (with full Criteo), `ENGINE=sql make datasets-kafka` (phase 12; since phase 14 the same targets without `ENGINE`) | PROGRESS phase 12 |
+| `v2/airflow-pipeline/` | `make pipeline-demo` (14 simulated days with late data through Airflow 3: run log, per-run backfill reports, alerts) | PROGRESS phase 13 |
+| `v2/airflow-versions.txt` | library versions in the Airflow image vs `uv.lock` (command in its header) | DECISIONS D75 |
+| `v2/before/rebuild-nocache.txt`, `v2/after/rebuild-nocache.txt` | the v1 and v2 pipeline images rebuilt with `docker build --no-cache` on the same day (command in each header) | PLAN_V2 phase 14, before-after |
+| `v2/after/{images,trivy,make-test,demo,deps}.txt`, `v2/after/airflow-base.txt`, `v2/before/ci.txt` | `make images`, `make scan`, `bash docs/results/v2/after/measure_after.sh` (make test, make demo) after phase 14; `uv.lock` before/after; the Airflow image on the slim vs full base; the last v1 CI job durations from `gh run view` (commands in headers) | PROGRESS phase 14, DECISIONS D46/D51/D75/D79 |
+| `v2/before-after.md` | the phase 14 before/after table, every number linked to one of the files above | PROGRESS phase 14 |
+| `v2/k3d.txt` | `make chart-check && make k3d-up && deploy/k3d-airflow-check.sh` (Airflow on k3d, a triggered DAG run) | PROGRESS phase 14, DECISIONS D79 |
+| `v2/parity-golden.txt` | `make parity-report` since phase 14: the SQL engine vs the golden files frozen from v1 Spark | DECISIONS D79 |
+| `v2/analysis-bench-sql.txt` | `make bench-analysis` since phase 14 (SQL engine only) | PROGRESS phase 14 |
+| `v2/validation/e2e.{txt,json}` | `make validate-kafka VAL_OUT=docs/results/v2/validation` (§6 with the SQL engine) | VALIDATION §6, PROGRESS phase 14 |
