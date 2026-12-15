@@ -1,9 +1,0 @@
-# produced by: docker build --no-cache -f deploy/docker/pipeline.Dockerfile -t abplatform/pipeline:v2-nocache . ; docker image ls/inspect
-# date: 2026-12-14T07:35:09Z  commit: 67bd937-dirty (phase 14 tree: no JRE, no Spark)
-# purpose: the 'after' pipeline image built from scratch on the same day as the v1 rebuild (before/rebuild-nocache.txt)
-
-sha256:396221c1356cc0ecb24ae17ae37c10d87e80fef7a23ecdf7ebfcc80edb5ab595
-build exit 0, 45 s
-
-abplatform/pipeline:v2-nocache	997MB
-content bytes 240872331

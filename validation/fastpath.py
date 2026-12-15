@@ -19,7 +19,7 @@ event arrays held in memory:
 Only the summation order differs from the SQL engine, so the sums agree to float
 rounding (≈1e-15 relative). ``validation/tests/test_fastpath.py`` checks that
 on Parquet written by the sink's writer, and ``python -m validation e2e``
-checks it on a run through Kafka and the sink (docs/VALIDATION.md §6).
+checks it on a run through Kafka and the sink (docs/RESULTS.md §1.6).
 
 :func:`events_from_sim` turns a full simulator run, including its delivery
 faults, into the arrays the analysis would read: events the sink would have

@@ -1,5 +1,0 @@
-metric,control_mean,exposed_share,from_cell_users,n_per_arm_raw,n_per_arm_cuped,ratio,users_raw,users_cuped,power_raw_at_users_raw.k,power_raw_at_users_raw.n,power_raw_at_users_raw.rate,power_raw_at_users_raw.lo,power_raw_at_users_raw.hi,power_cuped_at_users_cuped.k,power_cuped_at_users_cuped.n,power_cuped_at_users_cuped.rate,power_cuped_at_users_cuped.lo,power_cuped_at_users_cuped.hi,power_raw_at_users_cuped.k,power_raw_at_users_cuped.n,power_raw_at_users_cuped.rate,power_raw_at_users_cuped.lo,power_raw_at_users_cuped.hi
-sessions,8.535639438237785,0.9817844625,80000,73559.18851040822,41321.777608880046,0.561748687630414,,,,,,,,,,,,,,,,,
-revenue,10.242402467318941,0.9817844625,80000,489650.57017438085,485127.89234332193,0.9907634584609015,,,,,,,,,,,,,,,,,
-ctr,0.05001733541608973,0.9817844625,80000,63488.996535779406,,,,,,,,,,,,,,,,,,,
-sessions (simulated check),,,,,,,149848,84177,797,1000,0.797,0.7707116767418589,0.8215264236759839,796,1000,0.796,0.7696691682398447,0.8205749456359209,546,1000,0.546,0.5145444918666211,0.577183950279601

@@ -12,7 +12,7 @@ What is skipped, and why it does not change the statistics:
   phase 1 (uniformity and golden vectors) and costs a subprocess per run.
 - **Delivery** (event IDs, duplicates, lateness, Parquet) is skipped. The
   pipeline removes duplicates exactly (D24), and ``fastpath`` equals the SQL engine on
-  the same events (validation/tests/test_fastpath.py, §6 of VALIDATION.md).
+  the same events (validation/tests/test_fastpath.py, docs/RESULTS.md §1.6).
 
 The experiment has one layer with full allocation, so every user is eligible;
 "users" below is the number of simulated users, of whom about 90% are exposed

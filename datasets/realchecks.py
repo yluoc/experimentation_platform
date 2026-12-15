@@ -1,4 +1,4 @@
-"""Statistical checks on the real datasets (docs/DATASET_RESULTS.md).
+"""Statistical checks on the real datasets (docs/RESULTS.md §2).
 
     python -m datasets realchecks [--runs 1000] [--criteo-name criteo_uplift-s0.05]
 

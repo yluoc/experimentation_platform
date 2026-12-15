@@ -3,8 +3,7 @@ name = "abplatform"
 version = "0.0.0"
 description = "Experimentation platform: traffic simulator, SQL analysis engine, pipeline steps"
 requires-python = ">=3.11"
-# Runtime dependencies are added in the phase that first needs them; see
-# docs/PROGRESS.md. Airflow is not here: it runs from its own image (D75).
+# Airflow is not here: it runs from its own image (D75).
 dependencies = [
     "duckdb==2.0.1",
     "numpy>=2.4.6",

@@ -1,4 +1,4 @@
-"""PNG charts for docs/VALIDATION.md (matplotlib, Agg backend, no display needed)."""
+"""PNG charts for docs/results/validation (matplotlib, Agg backend, no display needed)."""
 
 from __future__ import annotations
 

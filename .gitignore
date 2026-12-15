@@ -32,8 +32,10 @@ dashboard/*.tsbuildinfo
 /instructions
 notes.md
 
-# large generated output
+# large or duplicate generated output (summaries in *.json / *.txt are kept)
 docs/results/validation/runs_*.csv.gz
+docs/results/validation/*.csv
+docs/results/v2/pricing/**/aa_runs.csv
 
 # raw datasets and replay/bench output belong under /data (ignored above);
 # these catch anything written elsewhere by mistake. Small CI fixtures in

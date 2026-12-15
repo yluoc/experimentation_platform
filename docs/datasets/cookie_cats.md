@@ -49,5 +49,5 @@ Treatment arm minus control. Mean metrics: Welch's t-test (`scipy.stats.ttest_in
 - No pre-period data exists, so CUPED is not applicable.
 - `sum_gamerounds` is extremely heavy-tailed (one player has tens of
   thousands of rounds); Welch's test is used as in the platform, without
-  trimming, and the placebo A/A test (`docs/DATASET_RESULTS.md`) checks it.
+  trimming, and the placebo A/A test (`docs/RESULTS.md` §2) checks it.
 - The adapter's timestamps are synthetic (datasets/adapters/cookie_cats.py).

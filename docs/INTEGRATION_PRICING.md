@@ -27,7 +27,7 @@ POST /experiments  {"key": "surge_rule_v1", "layer_id": <id>, "unit_type": "ride
 POST /experiments/<id>/start
 ```
 
-`metrics` (added in phase 17) lists the analysis metrics. It must include the primary metric and the guardrails. Like those two, it is frozen once the experiment starts (pre-registration).
+`metrics` lists the analysis metrics. It must include the primary metric and the guardrails. Like those two, it is frozen once the experiment starts (pre-registration).
 
 ## 2. The variant payload (`payload_json`), schema version 1
 
@@ -87,7 +87,7 @@ fare := rule.Price(km, surge)
 
 ## 5. Metrics
 
-Defined in `analysis/metrics.py`, with direction (phase 15). They are checked against pandas/scipy in `analysis/tests/test_pricing_metrics.py`.
+Defined in `analysis/metrics.py`, with their direction. They are checked against pandas/scipy in `analysis/tests/test_pricing_metrics.py`.
 
 | Metric | Definition | Kind | Direction | Role |
 |---|---|---|---|---|

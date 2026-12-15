@@ -3,7 +3,7 @@
 You are a senior engineer building a portfolio-grade experimentation platform, modeled on the internal platforms at companies like Uber and Pinterest. It will be read by hiring managers and interviewers, so **correctness, measured numbers, and clear trade-off writing matter more than feature count.**
 
 ## What the system does
-v2 re-scope (phases 12–18): see [`docs/PLAN_V2.md`](docs/PLAN_V2.md). Until a phase lands, the code still runs the v1 path it replaces. Phase 14 removed PySpark and Dagster; DuckDB SQL and Airflow are the only analysis engine and orchestrator.
+v2 (phases 12–18) is complete. DuckDB SQL and Airflow are the only analysis engine and orchestrator.
 
 1. **Assignment service + Go SDK:** deterministic hash-based bucketing, layers (mutually exclusive within a layer, independent across layers), targeting rules, holdouts. Configs live in Postgres and are pushed to SDKs, which evaluate flags **locally** (no network call per check).
 2. **Event pipeline:** SDKs and apps emit exposure and metric events (Protobuf) → Kafka → Parquet files partitioned by date/hour.
@@ -22,7 +22,7 @@ v2 re-scope (phases 12–18): see [`docs/PLAN_V2.md`](docs/PLAN_V2.md). Until a 
 - **Postgres 16**, **Redpanda** (Kafka-compatible, single node) locally, via `docker compose`; k3d + Helm for Kubernetes; Prometheus + Grafana (kube-prometheus-stack) for monitoring (phase 16).
 - **React + TypeScript + Vite** for the dashboard; a charting library such as Recharts.
 - Hash: **xxHash64** (`github.com/cespare/xxhash/v2` in Go, `xxhash` in Python).
-- **Removed in v2 (phase 14):** PySpark 3.5, the JRE and Dagster, after the SQL engine and Airflow were compared against them (golden files in `testdata/golden/analysis/`; `docs/results/v2/before-after.md`).
+- **Removed in v2 (phase 14):** PySpark 3.5, the JRE and Dagster, after the SQL engine and Airflow were compared against them (golden files in `testdata/golden/analysis/`; raw before/after outputs in `docs/results/v2/before/` and `after/`).
 
 ## Repo layout
 ```
@@ -46,19 +46,19 @@ abplatform/
   examples/           # e.g. pricing-sim (phase 17)
   deploy/             # docker-compose.yml, docker/, helm/, monitoring/ (phase 16), k3d config
   testdata/           # golden vectors shared across languages
-  docs/               # DESIGN.md, PLAN_V2.md, PROGRESS.md, DECISIONS.md, AI_USAGE.md, runbooks/, results/
+  docs/               # DESIGN.md, DECISIONS.md, RESULTS.md, INTEGRATION_PRICING.md, AI_USAGE.md, runbooks/, results/ (raw outputs)
   Makefile
 ```
 
 ## Working rules
-1. **Work only on the current phase.** Don't build ahead. If you notice something a later phase needs, write it in `docs/PROGRESS.md` under "Notes for later".
+1. **Work only on the current phase.** Don't build ahead. If you notice something a later phase needs, mention it in your report.
 2. **Tests come with the code.** Every package gets unit tests. Statistical code is checked against a reference implementation (scipy/statsmodels) or a closed-form example.
-3. **Never invent numbers.** Every benchmark, latency, variance-reduction or error-rate figure in the docs must come from a command you actually ran. Save raw output under `docs/results/` and quote it with the command that produced it.
+3. **Never invent numbers.** Every benchmark, latency, variance-reduction or error-rate figure in the docs must come from a command you actually ran. Save raw output under `docs/results/` and quote it with the command that produced it. Keep only raw files that a doc cites; `make docs-check` checks the README's numbers.
 4. **Make every step reproducible.** One `make` target per phase (e.g. `make test`, `make bench`, `make validate`). Seed all randomness.
-5. **Record decisions.** Any non-obvious choice (drop vs. block on backpressure, hash function, how to treat users seen in two variants) goes in `docs/DECISIONS.md` as: context → options → decision → consequence.
-6. **Log AI usage honestly.** In `docs/AI_USAGE.md`, note what was generated with AI help and how it was verified (tests, reference implementations, A/A runs).
+5. **Record decisions.** Any non-obvious choice (drop vs. block on backpressure, hash function, how to treat users seen in two variants) goes in `docs/DECISIONS.md` as one short paragraph: the problem, the choice (and the main alternative rejected), the consequence.
+6. **Log AI usage honestly.** Keep `docs/AI_USAGE.md` (one page) accurate: how each area was verified, and notable mistakes the checks caught.
 7. **Keep it small and readable.** Prefer the standard library. Ask before adding a dependency not in the stack above.
-8. **At the end of each phase:** update `docs/PROGRESS.md` (what's done, how to run it, what's left, known issues), make sure `make test` passes, then **stop and report** with a short summary and the commands I should run to check it. Don't start the next phase.
+8. **At the end of each phase:** update the README and the relevant docs (keep them short), make sure `make test` passes, then **stop and report** with a short summary and the commands I should run to check it. Don't start the next phase.
 
 ## Definition of done for the whole project
 - `make up && make demo` brings up the stack locally, runs simulated traffic, runs the analysis DAG, and opens a dashboard showing a real experiment result.

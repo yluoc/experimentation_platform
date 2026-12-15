@@ -92,7 +92,7 @@ func ParseFileName(name string) (topic string, partition int32, start, end int64
 // ScanPartition lists the data files and leftover temp files of one
 // topic-partition under root (on-time and late trees). It walks the whole
 // tree, which is fine for a local deployment; a production sink would keep a
-// manifest instead (see docs/PROGRESS.md).
+// manifest instead.
 func ScanPartition(root, topic string, partition int32) (files []FileRef, tmps []string, err error) {
 	prefix := fmt.Sprintf("%s-%d-", topic, partition)
 	for _, dir := range []string{filepath.Join(root, TopicDir(topic)), filepath.Join(root, "late", TopicDir(topic))} {

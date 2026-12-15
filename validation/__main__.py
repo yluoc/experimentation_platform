@@ -7,7 +7,7 @@
     uv run python -m validation run --only aa --out data/validation-nightly
     uv run python -m validation check-aa --out data/validation-nightly
 
-``run`` executes §1–§5 of docs/VALIDATION.md in memory (fixed seeds) and
+``run`` executes §1.1–§1.5 of docs/RESULTS.md in memory (fixed seeds) and
 writes, per check, ``<check>.json`` (summary), ``<check>.csv`` (summary
 table), ``runs_<check>.csv.gz`` (one row per run and metric) and PNG charts.
 ``e2e`` compares the real path (SQL engine) with the fast path on one run that went through

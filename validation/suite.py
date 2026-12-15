@@ -1,4 +1,4 @@
-"""The validation experiments (docs/VALIDATION.md, DESIGN.md §11).
+"""The validation experiments (docs/RESULTS.md §1, DESIGN.md §11).
 
 Every simulated experiment is one call of :func:`validation.sim.run`, which
 uses the simulator's generative model, the numpy twin of the SQL engine's suffstats and the

@@ -1,4 +1,4 @@
-"""The pipeline's results per dataset, as docs/DATASET_RESULTS.md quotes them.
+"""The pipeline's results per dataset, as docs/RESULTS.md quotes them.
 
     python -m datasets summary [--root data/runs/datasets/direct] [--names ...]
 
